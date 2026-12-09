@@ -1,0 +1,40 @@
+"""Шляхи і константи проєкту.
+
+Модулі читають їх як config.X у момент виклику, а не через from config import X:
+тоді тести можуть підмінити шлях через monkeypatch.
+"""
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+DATA_DIR = ROOT / "data"
+SALES_CSV = DATA_DIR / "sales_2025.csv"
+
+# усе, що агент створює під час роботи; тека в .gitignore
+RUNS_DIR = ROOT / "runs"
+RESULTS_DIR = RUNS_DIR / "results"
+# оверлей видалень: вихідний CSV ніколи не змінюється, видалені рядки лише позначаються тут
+DELETIONS_PATH = RUNS_DIR / "deletions.json"
+
+# Єдина таблиця. row_id — номер рядка в CSV (з 1), month — 'YYYY-MM' з дати; обидві додає завантажувач.
+# row_id потрібен, бо order_id не унікальний: у даних є дублі замовлень.
+TABLES: dict[str, list[str]] = {
+    "sales": [
+        "row_id",
+        "order_id",
+        "date",
+        "month",
+        "region",
+        "category",
+        "channel",
+        "customer",
+        "quantity",
+        "unit_price",
+        "revenue",
+    ],
+}
+NUMERIC_COLUMNS = {"row_id", "quantity", "unit_price", "revenue"}
+
+# скільки рядків результату run_query показує моделі; повний результат лежить під result_id
+PREVIEW_ROWS = 20

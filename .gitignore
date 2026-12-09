@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.env
+data/real/
+runs/
+
+# стан агента (SqliteSaver) — локальний; службові файли SQLite теж
+agent_state.db*
+chroma_db/
+actions.json
+
+# Jupyter
+.ipynb_checkpoints/
