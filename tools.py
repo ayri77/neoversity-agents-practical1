@@ -1,9 +1,13 @@
+import json
 import re
+import sqlite3
 
 from langchain_core.tools import tool
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 import config
+import db
+import result_store
 
 AGG_FUNCTIONS = {
     "numeric": ["SUM", "AVG", "MIN", "MAX"],
@@ -138,13 +142,70 @@ class DeleteRecordsInput(BaseModel):
     result_id: str
 
 
-def handle_validation_error(): ...
+def _ok(data: dict) -> dict:
+    return json.dumps({"status": "ok", "data": data}, ensure_ascii=False)
 
 
-@tool
-def run_query(input: RunQueryInput) -> dict:
-    """run_query"""
-    raise NotImplementedError("Not implemented")
+def _error(message: str) -> dict:
+    return json.dumps({"status": "error", "error": message}, ensure_ascii=False)
+
+
+def _validation_error(e: ValidationError) -> str:
+    message = "; ".join([f"{m['loc']}: {m['msg']}" for m in e.errors()])
+    return _error(message)
+
+
+@tool(args_schema=RunQueryInput)
+def run_query(
+    table: str, columns: list[str] | None = None, where_clause: str | None = None, aggregation: str | None = None
+) -> str:
+    """
+    Виконує SQL запит до бази даних
+    """
+
+    sql_query = ""
+    if columns:
+        sql_query = "SELECT " + ",".join(columns)
+
+    if aggregation:
+        value_column = "value"
+        if sql_query:
+            sql_query += ", " + aggregation + " AS value"
+        else:
+            sql_query = "SELECT " + aggregation + " AS value"
+    else:
+        value_column = None
+    sql_query += " FROM " + table
+    if where_clause:
+        sql_query += " WHERE " + where_clause
+    if aggregation and columns:
+        sql_query += " GROUP BY " + ",".join(columns)
+    if columns and aggregation:
+        sql_query += " ORDER BY " + ",".join(columns)
+    elif columns:
+        sql_query += " ORDER BY row_id"
+
+    conn = db.connect()
+    try:
+        cursor = conn.execute(sql_query)
+        columns_result = [d[0] for d in cursor.description]
+        rows_result = [dict(row) for row in cursor.fetchall()]
+        result = {
+            "result_id": result_store.save(sql_query, columns_result, rows_result, value_column),
+            "row_count": len(rows_result),
+            "columns": columns_result,
+            "rows": rows_result[: config.PREVIEW_ROWS],
+            "truncated": len(rows_result) > config.PREVIEW_ROWS,
+        }
+    except sqlite3.Error as e:
+        return _error(f"Помилка SQL: {e}. Запит: {sql_query}")
+    finally:
+        conn.close()
+
+    return _ok(result)
+
+
+run_query.handle_validation_error = _validation_error
 
 
 @tool
