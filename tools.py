@@ -24,12 +24,16 @@ FORBIDDEN_WHERE = re.compile(
 class RunQueryInput(BaseModel):
     """Параметри для виконання запиту"""
 
-    table: str = Field(description="Назва таблиці до якої виконується запит. Наприклад 'sales'")
+    table: str = Field(description=f"Назва таблиці. Доступні: {', '.join(config.TABLES)}")
     columns: list[str] = Field(
-        description="""
-            Перелік колонок для отримання даних. Наприклад (order_id, month, price).
+        description=f"""
+            Перелік колонок для отримання даних. Доступні поля для кожної таблиці:
+            {"; ".join(t + ": " + ", ".join(cols) for t, cols in config.TABLES.items())}
+            Числові колонки для агрегації SUM/AVG/MIN/MAX:
+            {", ".join(sorted(config.NUMERIC_COLUMNS))}
             Без aggregation — колонки для вибірки, порожній список не допускається. 
-            З aggregation — колонки групування (GROUP BY), порожній список — один підсумок на всю таблицю
+            З aggregation — колонки групування (GROUP BY), порожній список — один підсумок на всю таблицю.
+            При агрегації сортування іде в порядку колонок агрегації, без агрегації - дані сортуються за row_id.
         """,
         default=[],
         validate_default=True,
@@ -38,7 +42,7 @@ class RunQueryInput(BaseModel):
         description="""
             Опис агрегації.  
             Використовуй одну з агрегуючих функцій: SUM/AVG/MIN/MAX - для числових колонок або COUNT для всіх.
-            Для COUNT можна використовувати * для підрахунку кількості запитів.
+            Для COUNT можна використовувати * для підрахунку кількості рядків.
             Вкажи та в дужках назву колонки, по якої використовувати підрахунок. 
             Можна робити ТІЛЬКИ одну агрегацію за виклик.
             Наприклад SUM(revenue). 
@@ -142,16 +146,21 @@ class DeleteRecordsInput(BaseModel):
     result_id: str
 
 
-def _ok(data: dict) -> dict:
+def _ok(data: dict) -> str:
     return json.dumps({"status": "ok", "data": data}, ensure_ascii=False)
 
 
-def _error(message: str) -> dict:
+def _error(message: str) -> str:
     return json.dumps({"status": "error", "error": message}, ensure_ascii=False)
 
 
+def _field_name(loc: tuple) -> str:
+    """('where_clause',) → 'where_clause'; () → 'запит' (помилка model_validator, без поля)."""
+    return ".".join(str(p) for p in loc) or "запит"
+
+
 def _validation_error(e: ValidationError) -> str:
-    message = "; ".join([f"{m['loc']}: {m['msg']}" for m in e.errors()])
+    message = "; ".join([f"{_field_name(m['loc'])}: {m['msg']}" for m in e.errors()])
     return _error(message)
 
 
@@ -160,7 +169,12 @@ def run_query(
     table: str, columns: list[str] | None = None, where_clause: str | None = None, aggregation: str | None = None
 ) -> str:
     """
-    Виконує SQL запит до бази даних
+    Виконує SELECT: SQL запит до бази даних.
+    Можна передати: таблицю для отримання даних, поля для вибору, поля агрегації з функціями, умову відбору.
+    У відповіді буде: result_id, кількість рядків в отриманому результаті, 'прев'ю' - перші кілька рядків.
+    Якщо у відповіді більше даних ніж в прев'ю, ознака truncated буде мати True значення.
+    Якщо використовувати інші інструменти, потрібно передавати result_id, а не дані з 'прев'ю'.
+    Аналізувати можна агреговані дані з колонки value.
     """
 
     sql_query = ""

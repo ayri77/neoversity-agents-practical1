@@ -84,6 +84,12 @@ class TestRunQuerySchema:
     def test_accepts_good_aggregation(self, aggregation):
         RunQueryInput(table="sales", columns=["month"], aggregation=aggregation)
 
+    def test_accepts_explicit_none(self):
+        """Модель часто надсилає null замість того, щоб пропустити поле: тоді валідатор отримує None."""
+        args = RunQueryInput(table="sales", columns=["month"], aggregation=None, where_clause=None)
+        assert args.aggregation is None
+        assert args.where_clause is None
+
     def test_needs_columns_without_aggregation(self):
         """Без агрегації нема чого вибирати; з агрегацією порожні columns — один підсумок на всю таблицю."""
         with pytest.raises(ValidationError):
