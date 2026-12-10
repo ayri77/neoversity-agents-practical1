@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from tool_helpers import FACTS, call, ok
 
 import config
+import result_store
 from tools import RunQueryInput, run_query
 
 
@@ -105,6 +106,24 @@ class TestRunQueryTool:
     def test_total_without_grouping(self):
         data = ok(run_query, table="sales", columns=[], aggregation="SUM(revenue)")
         assert data["rows"] == [{"value": pytest.approx(FACTS["total_revenue_raw"])}]
+
+    def test_grouping_by_two_columns(self):
+        """columns=["month", "region"] → GROUP BY і ORDER BY обома: 12 місяців × 5 регіонів.
+
+        Агрегат — як і завжди, один стовпець value. 60 рядків більше за прев'ю,
+        тож повний результат перевіряється через result_store.
+        """
+        data = ok(run_query, table="sales", columns=["month", "region"], aggregation="SUM(revenue)")
+
+        assert data["row_count"] == 60
+        assert data["columns"] == ["month", "region", "value"]
+        assert data["truncated"] is True
+        keys = [(row["month"], row["region"]) for row in data["rows"]]
+        assert keys == sorted(keys)  # спершу за місяцем, усередині місяця — за регіоном
+
+        rows = result_store.load(data["result_id"])["rows"]
+        january = sum(row["value"] for row in rows if row["month"] == "2025-01")
+        assert january == pytest.approx(FACTS["monthly_revenue_raw"]["2025-01"])
 
     def test_plain_rows_are_previewed_not_dumped(self):
         """Модель бачить перші config.PREVIEW_ROWS рядків, повний результат лежить під result_id."""
