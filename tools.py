@@ -11,6 +11,7 @@ import result_store
 
 AGG_FUNCTIONS = {
     "numeric": ["SUM", "AVG", "MIN", "MAX"],
+    "dates": ["MIN", "MAX"],
     "all": ["SUM", "AVG", "MIN", "MAX", "COUNT"],
     "only_*": ["COUNT"],
 }
@@ -29,8 +30,8 @@ class RunQueryInput(BaseModel):
         description=f"""
             Перелік колонок для отримання даних. Доступні поля для кожної таблиці:
             {"; ".join(t + ": " + ", ".join(cols) for t, cols in config.TABLES.items())}
-            Числові колонки для агрегації SUM/AVG/MIN/MAX:
-            {", ".join(sorted(config.NUMERIC_COLUMNS))}
+            Числові колонки (для SUM/AVG/MIN/MAX): {", ".join(sorted(config.NUMERIC_COLUMNS))}
+            Колонки з датами у форматі ISO (для MIN/MAX): {", ".join(sorted(config.DATE_COLUMNS))}
             Без aggregation — колонки для вибірки, порожній список не допускається. 
             З aggregation — колонки групування (GROUP BY), порожній список — один підсумок на всю таблицю.
             При агрегації сортування іде в порядку колонок агрегації, без агрегації - дані сортуються за row_id.
@@ -41,8 +42,11 @@ class RunQueryInput(BaseModel):
     aggregation: str | None = Field(
         description="""
             Опис агрегації.  
-            Використовуй одну з агрегуючих функцій: SUM/AVG/MIN/MAX - для числових колонок або COUNT для всіх.
-            Для COUNT можна використовувати * для підрахунку кількості рядків.
+            Використовуй одну з агрегуючих функцій:
+            - SUM/AVG — для числових колонок;
+            - MIN/MAX — для числових колонок і колонок з датами
+              (MIN(date) і MAX(date) — найраніша й найпізніша дата, тобто період даних);
+            - COUNT — для будь-якої колонки; COUNT(*) — кількість рядків.
             Вкажи та в дужках назву колонки, по якої використовувати підрахунок. 
             Можна робити ТІЛЬКИ одну агрегацію за виклик.
             Наприклад SUM(revenue). 
@@ -100,9 +104,14 @@ class RunQueryInput(BaseModel):
             raise ValueError(f"Агрегація * підтримується тільки для функцій: {AGG_FUNCTIONS['only_*']}")
         if agg not in AGG_FUNCTIONS["all"]:
             raise ValueError(f"Функція агрегації {agg} не підтримується")
-        if agg in AGG_FUNCTIONS["numeric"] and field not in config.NUMERIC_COLUMNS:
+
+        allowed = field in config.NUMERIC_COLUMNS or (agg in AGG_FUNCTIONS["dates"] and field in config.DATE_COLUMNS)
+        if agg != "COUNT" and not allowed:
+            allowed_columns = sorted(config.NUMERIC_COLUMNS)
+            if agg in AGG_FUNCTIONS["dates"]:
+                allowed_columns += sorted(config.DATE_COLUMNS)
             raise ValueError(
-                f"Функція агрегації {agg} підтримується тільки для числових колонок: {sorted(config.NUMERIC_COLUMNS)}"
+                f"Функція агрегації {agg} не застосовується до {field}. Дозволені колонки: {allowed_columns}"
             )
 
         table = info.data.get("table")

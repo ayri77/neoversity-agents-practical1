@@ -35,6 +35,9 @@ TABLES: dict[str, list[str]] = {
     ],
 }
 NUMERIC_COLUMNS = {"row_id", "quantity", "unit_price", "revenue"}
+# Дати зберігаються як текст у форматі ISO ('2025-03-21', '2025-03'): такий текст упорядковується
+# так само, як дати, тому MIN/MAX по ньому дають найранішу й найпізнішу дату.
+DATE_COLUMNS = {"date", "month"}
 
 # скільки рядків результату run_query показує моделі; повний результат лежить під result_id
 PREVIEW_ROWS = 20

@@ -72,6 +72,8 @@ class TestRunQuerySchema:
             "MEDIAN(revenue)",  # функції немає в білому списку
             "SUM(region)",  # SUM/AVG — лише по числових колонках
             "AVG(date)",
+            "MIN(region)",  # MIN/MAX — по числах і датах, але не по будь-якому тексту
+            "MAX(customer)",
             "SUM(*)",  # * дозволена тільки в COUNT(*)
             "SUM(revenue) FROM sales",
             "SUM(price)",
@@ -85,11 +87,11 @@ class TestRunQuerySchema:
     def test_accepts_good_aggregation(self, aggregation):
         RunQueryInput(table="sales", columns=["month"], aggregation=aggregation)
 
-    @pytest.mark.parametrize("aggregation", ["MIN(date)", "MAX(date)", "MAX(month)", "MIN(region)"])
-    def test_min_max_work_on_any_column(self, aggregation):
-        """MIN/MAX порівнюють і текст: дати в ISO-форматі (2025-03-21) упорядковуються правильно.
+    @pytest.mark.parametrize("aggregation", ["MIN(date)", "MAX(date)", "MIN(month)", "MAX(month)"])
+    def test_min_max_work_on_dates(self, aggregation):
+        """Дати — текст у форматі ISO (2025-03-21), він упорядковується так само, як дати.
 
-        Так агент може сам дізнатися період даних, не вгадуючи його.
+        Так агент може сам дізнатися період даних, не вгадуючи його. Колонки-дати — config.DATE_COLUMNS.
         """
         RunQueryInput(table="sales", columns=[], aggregation=aggregation)
 
