@@ -70,7 +70,8 @@ class TestRunQuerySchema:
         "aggregation",
         [
             "MEDIAN(revenue)",  # функції немає в білому списку
-            "SUM(region)",  # SUM/AVG/MIN/MAX — лише по числових колонках
+            "SUM(region)",  # SUM/AVG — лише по числових колонках
+            "AVG(date)",
             "SUM(*)",  # * дозволена тільки в COUNT(*)
             "SUM(revenue) FROM sales",
             "SUM(price)",
@@ -83,6 +84,14 @@ class TestRunQuerySchema:
     @pytest.mark.parametrize("aggregation", ["COUNT(*)", "COUNT(customer)", "AVG(unit_price)", "MAX(quantity)"])
     def test_accepts_good_aggregation(self, aggregation):
         RunQueryInput(table="sales", columns=["month"], aggregation=aggregation)
+
+    @pytest.mark.parametrize("aggregation", ["MIN(date)", "MAX(date)", "MAX(month)", "MIN(region)"])
+    def test_min_max_work_on_any_column(self, aggregation):
+        """MIN/MAX порівнюють і текст: дати в ISO-форматі (2025-03-21) упорядковуються правильно.
+
+        Так агент може сам дізнатися період даних, не вгадуючи його.
+        """
+        RunQueryInput(table="sales", columns=[], aggregation=aggregation)
 
     def test_accepts_explicit_none(self):
         """Модель часто надсилає null замість того, щоб пропустити поле: тоді валідатор отримує None."""
@@ -139,6 +148,11 @@ class TestRunQueryTool:
         assert len(data["rows"]) == config.PREVIEW_ROWS
         assert data["truncated"] is True
         assert set(data["rows"][0]) == {"order_id", "revenue"}
+
+    def test_data_period_via_min_max_date(self):
+        first = ok(run_query, table="sales", columns=[], aggregation="MIN(date)")["rows"]
+        last = ok(run_query, table="sales", columns=[], aggregation="MAX(date)")["rows"]
+        assert [first[0]["value"], last[0]["value"]] == FACTS["date_range"]
 
     def test_where_filters_rows(self):
         data = ok(run_query, table="sales", columns=[], where_clause="customer = 'TEST'", aggregation="COUNT(*)")
