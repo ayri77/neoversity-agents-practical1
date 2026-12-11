@@ -4,7 +4,7 @@
 {"status": "ok", "data": {...}} або {"status": "error", "error": "..."}.
 Помилки не кидаються назовні: агент читає їх як звичайну відповідь і виправляє виклик.
 
-Порядок модуля: константи → відповіді (конверт) → математика → дані для аналізу → схеми → інструменти.
+Порядок модуля: константи → відповіді (конверт) → математика → дані для аналізу → перевірки аргументів → схеми → інструменти.
 """
 
 import json
@@ -148,6 +148,25 @@ def _load_series(values: list[float] | None, result_id: str | None, min_values: 
     return labels, numbers
 
 
+# --- Перевірки аргументів ---------------------------------------------------------------------------
+
+
+def _check_table(v: str) -> str:
+    """Нормалізує і перевіряє; ValueError, якщо таблиці немає"""
+    normalized = v.strip().lower()
+    if normalized not in config.TABLES:
+        raise ValueError(f"Таблиця {v} не підтримується. Доступні: {', '.join(config.TABLES)}")
+    return normalized
+
+
+def _check_where(v: str) -> str:
+    """Шукає FORBIDDEN_WHERE; ValueError з тим, що знайшлося"""
+    m = FORBIDDEN_WHERE.search(v)
+    if m:
+        raise ValueError(f"Заборонено в умові: {m.group(0)!r}")
+    return v
+
+
 # --- Схеми аргументів -------------------------------------------------------------------------------
 
 
@@ -190,10 +209,7 @@ class RunQueryInput(BaseModel):
     @field_validator("table")
     @classmethod
     def validate_table(cls, v: str) -> str:
-        normalized = v.strip().lower()
-        if normalized not in config.TABLES:
-            raise ValueError(f"Таблиця {v} не підтримується. Доступні: {', '.join(config.TABLES)}")
-        return normalized
+        return _check_table(v)
 
     @field_validator("columns")
     @classmethod
@@ -244,10 +260,7 @@ class RunQueryInput(BaseModel):
     def validate_where_clause(cls, v: str | None) -> str | None:
         if v is None:
             return v
-        m = FORBIDDEN_WHERE.search(v)
-        if m:
-            raise ValueError(f"Заборонено в умові: {m.group(0)!r}")
-        return v
+        return _check_where(v)
 
     @model_validator(mode="after")
     def validate_columns_or_aggregation(self):
@@ -356,7 +369,27 @@ class LinearForecastInput(_AnalysisInput):
 
 
 class DeleteRecordsInput(BaseModel):
-    result_id: str
+    table: str = Field(description=f"Назва таблиці. Доступні: {', '.join(config.TABLES)}")
+    where_clause: str = Field(
+        description=(
+            "Умова відбору без слова WHERE: колонка, оператор, значення; кілька умов — через AND/OR. "
+            "Наприклад: region = 'Київ'; date BETWEEN '2025-11-01' AND '2025-11-30'. "
+            "Інші команди SQL, ';' і коментарі заборонені. "
+            "Обов'язкове заповнення. Видалення даних без відбору заборонено."
+        ),
+    )
+
+    @field_validator("table")
+    @classmethod
+    def validate_table(cls, v: str) -> str:
+        return _check_table(v)
+
+    @field_validator("where_clause")
+    @classmethod
+    def validate_where_clause(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Заборонено робити видалення без вказання умови")
+        return _check_where(v)
 
 
 # --- Інструменти ------------------------------------------------------------------------------------
@@ -475,8 +508,9 @@ def detect_anomalies(
 def linear_forecast(values: list[float] | None = None, result_id: str | None = None, periods_ahead: int = 3) -> str:
     """Побудова лінійного прогноза на вказану кількість періодів наперед.
     Джерело даних — щось одне:
-    - result_id з відповіді run_query (запит з aggregation) — основний спосіб для даних з бази;
+    - result_id з відповіді run_query (запит з aggregation), згрупований за часом (month або date) — основний спосіб для даних з бази;
     - values — список чисел, лише коли чисел кілька.
+
     Кількість періодів для прогнозу periods_ahead. Якщо не вказати, по замовчуванню = 3
 
     Інструмент будує лінійний тренд (МНК), продовжений на periods_ahead періодів уперед.
@@ -500,12 +534,34 @@ def linear_forecast(values: list[float] | None = None, result_id: str | None = N
     return _ok({"forecast": forecast, "slope": round(slope, 2), "intercept": round(intercept, 2)})
 
 
-@tool
-def delete_records(input: DeleteRecordsInput) -> dict:
-    """delete_records"""
-    raise NotImplementedError("Not implemented")
+@tool(args_schema=DeleteRecordsInput)
+def delete_records(table: str, where_clause: str) -> str:
+    """Видалення даних з бази.
+    - where_clause — обов'язкова умова відбору даних для видалення. Виконання видалення без фільтрації заборонено.
+
+    Справжнього видалення не відбувається, дані залишаються. 'Помітки на видалення' зберігаються в окремому файлі.
+    При необхідності дію можливо відкотити.
+    Дія потребує обов'язкового підтвердження користувача.
+
+    Перед викликом перевір умову через run_query з COUNT(*) і назви людині, скільки рядків буде видалено.
+
+    Повертає: deleted — скільки рядків позначено вперше, і where_clause.
+    """
+    sql_query = f"SELECT row_id FROM {table} WHERE {where_clause}"
+    conn = db.connect()
+    try:
+        cursor = conn.execute(sql_query)
+        row_ids = [row["row_id"] for row in cursor.fetchall()]
+    except sqlite3.Error as e:
+        return _error(f"Помилка SQL: {e}. Запит: {sql_query}")
+    finally:
+        conn.close()
+
+    deleted = db.mark_deleted(row_ids, where_clause)
+
+    return _ok({"deleted": deleted, "where_clause": where_clause})
 
 
 # Помилки схем — тим самим конвертом, а не винятком. Новий інструмент — додай сюди.
-for _tool in (run_query, describe_stats, detect_anomalies, linear_forecast):
+for _tool in (run_query, describe_stats, detect_anomalies, linear_forecast, delete_records):
     _tool.handle_validation_error = _validation_error
