@@ -14,4 +14,6 @@ def runs_dir(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(config, "RESULTS_DIR", tmp_path / "results")
     monkeypatch.setattr(config, "DELETIONS_PATH", tmp_path / "deletions.json")
+    # траєкторія для здачі — лише з живого прогону, тест її не перезаписує
+    monkeypatch.setattr(config, "TRAJECTORY_PATH", tmp_path / "trajectory.json")
     return tmp_path

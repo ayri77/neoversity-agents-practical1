@@ -41,3 +41,22 @@ DATE_COLUMNS = {"date", "month"}
 
 # скільки рядків результату run_query показує моделі; повний результат лежить під result_id
 PREVIEW_ROWS = 20
+
+# --- Агент ------------------------------------------------------------------------------------------
+
+LLM_MODEL = "gpt-4.1"  # OpenAI; ключ — у .env (OPENAI_API_KEY), запуск: uv run --env-file .env ...
+LLM_TEMPERATURE = 0  # аналітика: ті самі дані — та сама відповідь
+LLM_TIMEOUT_S = 60  # межа одного запиту до моделі
+LLM_REQUEST_TIMEOUT_S = 30
+
+PROMPT_VERSION = "1"
+PLANNER_PROMPT_VERSION = "1"
+REPLANNER_PROMPT_VERSION = "1"
+RESPONDER_PROMPT_VERSION = "1"
+
+# Захист ReAct-циклу (вимоги завдання)
+MAX_STEPS = 10  # скільки разів за прогін можна викликати модель
+AGENT_TIMEOUT_S = 120  # скільки секунд може тривати весь прогін
+
+# траєкторія останнього прогону — здається разом із рішенням
+TRAJECTORY_PATH = ROOT / "trajectory.json"
