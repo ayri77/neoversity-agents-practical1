@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 from tool_helpers import FACTS, call, monthly_result_id, ok
 
-from tools import DescribeStatsInput, describe_stats
+from tools import DescribeStatsInput, describe_stats, run_query
 
 
 class TestDescribeStatsSchema:
@@ -47,3 +47,9 @@ class TestDescribeStatsTool:
 
     def test_unknown_result_id_is_an_error(self):
         assert call(describe_stats, result_id="r_00000000")["status"] == "error"
+
+    def test_non_numeric_result_is_an_error(self):
+        """Після MAX(date) у value лежать дати-рядки: рахувати по них статистику не можна."""
+        rid = ok(run_query, table="sales", columns=["month"], aggregation="MAX(date)")["result_id"]
+        response = call(describe_stats, result_id=rid)
+        assert response["status"] == "error"
