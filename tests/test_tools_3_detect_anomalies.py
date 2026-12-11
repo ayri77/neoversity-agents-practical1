@@ -47,6 +47,14 @@ class TestDetectAnomaliesTool:
         data = ok(detect_anomalies, values=[10, 10, 11, 10, 9, 10, 10, 11, 10, 9, 10, 500], method="zscore")
         assert data["anomalies"] == [{"label": 11, "value": 500}]
 
+    def test_iqr_on_minimum_three_values(self):
+        """n = 3: позиція Q3 = 0.75·(3+1) = 3 — рівно останній елемент, сусіда праворуч немає.
+
+        Схема пропускає 3 значення, тож інструмент має порахувати, а не впасти з IndexError.
+        """
+        data = ok(detect_anomalies, values=[1, 2, 3], method="iqr")
+        assert data["anomalies"] == []
+
     def test_constant_series_has_no_anomalies(self):
         """std = 0: ділити на нуль не можна, але й аномалій немає — це не помилка."""
         data = ok(detect_anomalies, values=[7, 7, 7, 7], method="zscore")
