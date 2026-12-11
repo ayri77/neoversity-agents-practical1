@@ -106,14 +106,14 @@ def _has_non_numbers(items: list) -> bool:
     return any(not isinstance(item, float | int) or isinstance(item, bool) for item in items)
 
 
-def _load_series(values: list[float] | None, result_id: str | None) -> tuple[list, list[float]]:
+def _load_series(values: list[float] | None, result_id: str | None, min_values: int) -> tuple[list, list[float]]:
     """Ряд для аналізу: (мітки, значення) — з переданих чисел або з результату run_query.
 
     Мітки: для чисел напряму — позиції 0, 1, 2…; для result_id — значення колонки групування
     (місяць, дата), а без групування — знову позиції.
     ValueError з поясненням для агента, якщо ряд отримати не можна.
     """
-    if values is not None:
+    if values is not None:  # довжину вже перевірила схема (validate_one_source / validate_data_json)
         return list(range(len(values))), values
 
     if result_id is None:
@@ -140,6 +140,11 @@ def _load_series(values: list[float] | None, result_id: str | None) -> tuple[lis
     numbers = [row["value"] for row in stored["rows"]]
     if _has_non_numbers(numbers):
         raise ValueError(f"Значення в {result_id} не числові: аналіз можливий лише для числових агрегатів")
+    if len(numbers) < min_values:
+        raise ValueError(
+            f"Результат {result_id} містить {len(numbers)} значення, а потрібно щонайменше {min_values}. "
+            "Згрупуй дані дрібніше (наприклад columns=['month']) або послаб умову where_clause."
+        )
     return labels, numbers
 
 
@@ -414,7 +419,7 @@ def describe_stats(data_json: str | None = None, result_id: str | None = None) -
     """
     values = json.loads(data_json) if data_json is not None else None  # схема вже перевірила, що це список чисел
     try:
-        _, values = _load_series(values, result_id)
+        _, values = _load_series(values, result_id, DescribeStatsInput.MIN_VALUES)
     except ValueError as e:
         return _error(str(e))
 
@@ -444,7 +449,7 @@ def detect_anomalies(
     (наприклад дата чи місяць) або позиція в списку, якщо числа передано напряму.
     """
     try:
-        labels, values = _load_series(values, result_id)
+        labels, values = _load_series(values, result_id, DetectAnomaliesInput.MIN_VALUES)
     except ValueError as e:
         return _error(str(e))
 
@@ -466,10 +471,33 @@ def detect_anomalies(
     return _ok({"anomalies": anomalies})
 
 
-@tool
-def linear_forecast(input: LinearForecastInput) -> dict:
-    """linear_forecast"""
-    raise NotImplementedError("Not implemented")
+@tool(args_schema=LinearForecastInput)
+def linear_forecast(values: list[float] | None = None, result_id: str | None = None, periods_ahead: int = 3) -> str:
+    """Побудова лінійного прогноза на вказану кількість періодів наперед.
+    Джерело даних — щось одне:
+    - result_id з відповіді run_query (запит з aggregation) — основний спосіб для даних з бази;
+    - values — список чисел, лише коли чисел кілька.
+    Кількість періодів для прогнозу periods_ahead. Якщо не вказати, по замовчуванню = 3
+
+    Інструмент будує лінійний тренд (МНК), продовжений на periods_ahead періодів уперед.
+
+    Повертає: forecast — список прогнозів; slope — середня зміна за період; intercept — значення прямої в точці 0.
+
+    Що потрібно врахувати: пряма не враховує сезонність: сплески (наприклад, листопад) тягнуть прогноз угору
+    """
+    try:
+        _, values = _load_series(values, result_id, LinearForecastInput.MIN_VALUES)
+    except ValueError as e:
+        return _error(str(e))
+
+    n = len(values)
+    mean_y = _mean(values)
+    mean_x = (n - 1) / 2
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in enumerate(values)) / sum((x - mean_x) ** 2 for x in range(n))
+    intercept = mean_y - slope * mean_x
+    forecast = [round(intercept + slope * (n + k), 2) for k in range(periods_ahead)]
+
+    return _ok({"forecast": forecast, "slope": round(slope, 2), "intercept": round(intercept, 2)})
 
 
 @tool
@@ -479,5 +507,5 @@ def delete_records(input: DeleteRecordsInput) -> dict:
 
 
 # Помилки схем — тим самим конвертом, а не винятком. Новий інструмент — додай сюди.
-for _tool in (run_query, describe_stats, detect_anomalies):
+for _tool in (run_query, describe_stats, detect_anomalies, linear_forecast):
     _tool.handle_validation_error = _validation_error

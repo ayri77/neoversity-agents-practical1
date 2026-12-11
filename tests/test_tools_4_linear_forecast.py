@@ -44,6 +44,14 @@ class TestLinearForecastTool:
         data = ok(linear_forecast, result_id=monthly_result_id(), periods_ahead=3)
         assert len(data["forecast"]) == 3
 
+    def test_single_row_result_is_an_error(self):
+        """Підсумок без групування — один рядок. Через одну точку пряму не провести (ділення на нуль).
+
+        Схема тут не допоможе: вона бачить лише result_id, а скільки в ньому рядків, видно після завантаження.
+        """
+        rid = ok(run_query, table="sales", columns=[], aggregation="SUM(revenue)")["result_id"]
+        assert call(linear_forecast, result_id=rid, periods_ahead=3)["status"] == "error"
+
     def test_needs_an_aggregated_result(self):
         """Сирі рядки не мають стовпця value: агент має спершу агрегувати — і помилка йому це каже."""
         rid = ok(run_query, table="sales", columns=["order_id", "revenue"])["result_id"]
