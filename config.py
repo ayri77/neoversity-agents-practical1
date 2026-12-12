@@ -60,3 +60,13 @@ AGENT_TIMEOUT_S = 120  # скільки секунд може тривати в�
 
 # траєкторія останнього прогону — здається разом із рішенням
 TRAJECTORY_PATH = ROOT / "trajectory.json"
+
+# --- База знань (RAG) -------------------------------------------------------------------------------
+
+KNOWLEDGE_DIR = DATA_DIR / "knowledge"  # документи *.md: перший рядок "# Заголовок", далі текст
+CHROMA_PATH = ROOT / "chroma_db"  # індекс на диску; тека в .gitignore
+KNOWLEDGE_COLLECTION = "knowledge"
+EMBEDDING_MODEL = "text-embedding-3-small"  # OpenAI, той самий ключ OPENAI_API_KEY
+KNOWLEDGE_TOP_K = 3  # скільки фрагментів повертає пошук
+CHUNK_MAX_WORDS = 300  # документи короткі (до ~250 слів): кожен — один фрагмент
+CHUNK_OVERLAP_WORDS = 0

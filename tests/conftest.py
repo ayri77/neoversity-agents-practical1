@@ -16,4 +16,6 @@ def runs_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DELETIONS_PATH", tmp_path / "deletions.json")
     # траєкторія для здачі — лише з живого прогону, тест її не перезаписує
     monkeypatch.setattr(config, "TRAJECTORY_PATH", tmp_path / "trajectory.json")
+    # індекс бази знань — теж у тимчасовій теці: тест не зіпсує справжній chroma_db
+    monkeypatch.setattr(config, "CHROMA_PATH", tmp_path / "chroma_db")
     return tmp_path
