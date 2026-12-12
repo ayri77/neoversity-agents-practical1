@@ -7,7 +7,7 @@ import time
 from functools import partial
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -18,13 +18,15 @@ import config
 from knowledge import search_knowledge
 from prompts import SYSTEM_PROMPTS
 from safety import guard
-from tools import describe_stats, detect_anomalies, linear_forecast, run_query
+from tools import _error, delete_records, describe_stats, detect_anomalies, linear_forecast, run_query
 from trajectory import save_trajectory
 
 # ============================== Налаштування агента ==============================
 
 LLM_TOOLS = [run_query, describe_stats, detect_anomalies, linear_forecast, search_knowledge]
-
+WRITE_TOOLS = [delete_records]
+WRITE_TOOL_NAMES = {t.name for t in WRITE_TOOLS}
+REJECTED = "Видалення відхилено людиною: дані не змінено. Не повторюй цей виклик."
 
 # ============================== Стан графа ==============================
 
@@ -65,7 +67,7 @@ def prepare_agent() -> Runnable:
     return graph
 
 
-def run_agent(graph: Runnable, question: str) -> dict:
+def run_agent(graph: Runnable, question: str, thread_config=None) -> dict:
     """Один прогін на одне питання: кінцевий стан графа (messages, steps, stop_reason)."""
     initial_state = {
         "messages": [HumanMessage(question)],
@@ -73,7 +75,23 @@ def run_agent(graph: Runnable, question: str) -> dict:
         "started_at": time.monotonic(),
         "stop_reason": None,
     }
-    return graph.invoke(initial_state)
+    return graph.invoke(initial_state, thread_config)
+
+
+def resume(graph: Runnable, thread_config, approved: bool) -> dict:
+    """Продовжити прогін після паузи перед write_tools: approved — виконати, інакше — ToolMessage з відмовою на кожен виклик"""
+    snapshot = graph.get_state(thread_config)
+    if snapshot.next != ("write_tools",):
+        raise ValueError(f"Немає паузи перед видаленням у потоці {thread_config['configurable']['thread_id']}")
+    if not approved:
+        messages = snapshot.values["messages"]
+        calls = messages[-1].tool_calls
+        update_messages = []
+        for call in calls:
+            update_messages.append(ToolMessage(_error(REJECTED), tool_call_id=call["id"]))
+        graph.update_state(thread_config, {"messages": update_messages}, as_node="write_tools")
+
+    return graph.invoke(None, thread_config)
 
 
 # ============================== Вузли графа ==============================
@@ -91,16 +109,28 @@ def agent(state: AgentState, llm: Runnable) -> dict:
     return {"messages": [reply], "steps": state["steps"] + 1}
 
 
-def route(state) -> str:
-    """Є виклики інструментів у останньому повідомленні — до tools, інакше — кінець."""
-    return "tools" if state["messages"][-1].tool_calls else END
+def route(state, allow_writes: bool = False) -> str:
+    """Є виклики інструментів у останньому повідомленні — до write_tools/tools, інакше — кінець."""
+    tool_calls = state["messages"][-1].tool_calls
+    if not tool_calls:
+        return END
+
+    if allow_writes:
+        for call in tool_calls:
+            if call["name"] in WRITE_TOOL_NAMES:
+                return "write_tools"
+    return "tools"
 
 
 # ============================== Збірка графа ==============================
 
 
-def build_graph(llm: Runnable, checkpointer: BaseCheckpointSaver | None = None) -> Runnable:
-    """Зібрати граф: agent → guard → tools або END."""
+def build_graph(llm: Runnable, checkpointer: BaseCheckpointSaver | None = None, allow_writes: bool = False) -> Runnable:
+    """Зібрати граф: agent → guard → tools/write_tools або END. Продовження після паузи"""
+
+    if allow_writes and checkpointer is None:
+        raise ValueError("При використанні інструментів зміни даних, checkpoiner обов'язковий")
+
     builder = StateGraph(AgentState)
 
     # граф передає вузлу лише стан, тож модель підставляємо заздалегідь через partial;
@@ -108,13 +138,22 @@ def build_graph(llm: Runnable, checkpointer: BaseCheckpointSaver | None = None) 
     builder.add_node("agent", partial(agent, llm=llm))
     builder.add_node("guard", guard)
     builder.add_node("tools", ToolNode(LLM_TOOLS))
+    if allow_writes:
+        builder.add_node("write_tools", ToolNode(LLM_TOOLS + WRITE_TOOLS))
 
     builder.add_edge(START, "agent")
     builder.add_edge("agent", "guard")
-    builder.add_conditional_edges("guard", route, ["tools", END])
+    if allow_writes:
+        builder.add_conditional_edges("guard", partial(route, allow_writes=allow_writes), ["tools", "write_tools", END])
+        builder.add_edge("write_tools", "agent")
+    else:
+        builder.add_conditional_edges("guard", partial(route, allow_writes=allow_writes), ["tools", END])
     builder.add_edge("tools", "agent")
 
-    return builder.compile(checkpointer=checkpointer)
+    return builder.compile(
+        checkpointer=checkpointer,
+        interrupt_before=["write_tools"] if allow_writes else None,
+    )
 
 
 # ============================== Запуск ==============================
