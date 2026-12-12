@@ -18,6 +18,7 @@ import config
 from prompts import SYSTEM_PROMPTS
 from safety import guard
 from tools import describe_stats, detect_anomalies, linear_forecast, run_query
+from trajectory import save_trajectory
 
 # ============================== Налаштування агента ==============================
 
@@ -123,6 +124,7 @@ if __name__ == "__main__":
 
     sample_query = "Яка виручка по місяцях за 2025 рік, у якому місяці найбільше зростання, чи є аномалії і який прогноз на наступний квартал?"
     out = run_agent(graph, sample_query)
+    save_trajectory(out)
 
     for m in out["messages"]:
         m.pretty_print()
