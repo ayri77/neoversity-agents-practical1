@@ -108,6 +108,63 @@ class TestRunQuerySchema:
         RunQueryInput(table="sales", columns=[], aggregation="SUM(revenue)")
 
 
+class TestMonthFilter:
+    """month — рядок 'YYYY-MM'. Порівняння з повною датою SQL виконує без помилки, але неправильно:
+    '2025-01' < '2025-01-01', тож month BETWEEN '2025-01-01' AND '2025-12-31' мовчки губить січень.
+
+    Живий прогін P&E так і втратив січень на першому кроці, а наступні кроки переписали помилку далі.
+    Тому _check_where (спільна для run_query і delete_records) відхиляє month у парі з датою YYYY-MM-DD
+    і в повідомленні підказує, як правильно.
+    """
+
+    @pytest.mark.parametrize(
+        "where_clause",
+        [
+            "month BETWEEN '2025-01-01' AND '2025-12-31'",
+            "month >= '2025-01-01'",
+            "month = '2025-03-01'",
+            "MONTH < '2026-01-01'",  # регістр не має значення
+            "month BETWEEN '2025-01' AND '2025-12-31'",  # дата лише в другій межі
+            "customer <> 'TEST' AND month <= '2025-06-30'",  # не на початку умови
+        ],
+    )
+    def test_rejects_month_compared_with_full_date(self, where_clause):
+        with pytest.raises(ValidationError, match="YYYY-MM"):
+            RunQueryInput(table="sales", columns=["month"], aggregation="SUM(revenue)", where_clause=where_clause)
+
+    @pytest.mark.parametrize(
+        "where_clause",
+        [
+            "month = '2025-03'",
+            "month BETWEEN '2025-01' AND '2025-12'",
+            "month IN ('2025-11', '2025-12')",
+            "date BETWEEN '2025-01-01' AND '2025-12-31'",  # повні дати — для date
+            "date = '2025-03-21' AND month = '2025-03'",  # дата поруч, але порівнюється з date
+        ],
+    )
+    def test_accepts_month_compared_with_month(self, where_clause):
+        RunQueryInput(table="sales", columns=["month"], aggregation="SUM(revenue)", where_clause=where_clause)
+
+    def test_agent_gets_the_hint_not_a_crash(self):
+        """Через інструмент — відповідь error з підказкою, а не виняток: агент виправить виклик сам."""
+        response = call(
+            run_query,
+            table="sales",
+            columns=["month"],
+            aggregation="SUM(revenue)",
+            where_clause="month BETWEEN '2025-01-01' AND '2025-12-31'",
+        )
+        assert response["status"] == "error"
+        assert "YYYY-MM" in response["error"]
+
+    def test_delete_records_is_guarded_too(self):
+        """Та сама помилка у видаленні позначила б не ті рядки."""
+        from tools import DeleteRecordsInput
+
+        with pytest.raises(ValidationError, match="YYYY-MM"):
+            DeleteRecordsInput(table="sales", where_clause="month = '2025-06-14'")
+
+
 class TestRunQueryTool:
     """run_query: SQL з GROUP BY/ORDER BY, прев'ю замість усіх рядків, помилки — конвертом."""
 

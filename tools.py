@@ -37,6 +37,14 @@ FORBIDDEN_WHERE = re.compile(
     r";|--|/\*|\b(DROP|DELETE|UPDATE|INSERT|ALTER|CREATE|REPLACE|ATTACH|DETACH|PRAGMA)\b",
     re.IGNORECASE,
 )
+# month — рядок 'YYYY-MM': порівняння з повною датою SQL виконує, але '2025-01' < '2025-01-01',
+# тож місяць мовчки випадає. Ловимо month у парі з літералом 'YYYY-MM-DD'.
+MONTH_VS_FULL_DATE = re.compile(
+    r"\bmonth\s*(?:=|<>|!=|<=|>=|<|>)\s*'\d{4}-\d{2}-\d{2}'"  # month <оператор> 'YYYY-MM-DD'
+    r"|\bmonth\s+between\s+'\d{4}-\d{2}-\d{2}'\s+and\s+'[^']*'"  # month BETWEEN 'YYYY-MM-DD' AND ...
+    r"|\bmonth\s+between\s+'[^']*'\s+and\s+'\d{4}-\d{2}-\d{2}'",  # month BETWEEN ... AND 'YYYY-MM-DD'
+    re.IGNORECASE,
+)
 
 Z_THRESHOLD = 3.0  # |z| > 3 — викид (правило трьох сигм)
 IQR_K = 1.5  # за межами [Q1 − 1.5·IQR, Q3 + 1.5·IQR] — викид (правило Тьюкі)
@@ -164,6 +172,8 @@ def _check_where(v: str) -> str:
     m = FORBIDDEN_WHERE.search(v)
     if m:
         raise ValueError(f"Заборонено в умові: {m.group(0)!r}")
+    if MONTH_VS_FULL_DATE.search(v):
+        raise ValueError("month має формат YYYY-MM: порівнюй з місяцем ('2025-01') або фільтруй за date ('2025-01-01')")
     return v
 
 
