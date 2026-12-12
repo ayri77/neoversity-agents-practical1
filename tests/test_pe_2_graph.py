@@ -6,11 +6,13 @@ Planner і replanner у живому прогоні — моделі з with_str
 
 Запис кроку в past_steps (його пише executor):
     {"step": текст кроку, "answer": фінальна відповідь виконавця, "tools": назви виконаних інструментів,
-     "results": [{"result_id", "query"}] — успішні run_query кроку, "stop_reason": чому зупинився
-     виконавець або None, "duration_s": скільки тривав крок}
+     "results": [{"result_id", "query", "row_count", "rows"}] — успішні run_query кроку,
+     "stop_reason": чому зупинився виконавець або None, "duration_s": скільки тривав крок}
 
-results збирає код, а не модель: живий прогін показав, що виконавець не пише result_id у відповідь,
-і крок прогнозу не мав чого передати в linear_forecast.
+results збирає код, а не модель. Прогін t1: виконавець не писав result_id у відповідь, і крок прогнозу
+не мав чого передати в linear_forecast. Прогін t2: виконавець відповів «Дані готові» без жодного числа,
+і responder вигадав 8 місячних сум з 12. Тож малі результати (до config.PREVIEW_ROWS рядків) лежать
+у записі кроку цілком, а великі — лише кількістю рядків: їх аналізують інструменти за result_id.
 """
 
 from fakes import FakeModel, answer, count_query, tool_call
@@ -55,6 +57,16 @@ def done(step: str, answer_text: str, duration_s: float = 1.0, results: list | N
         "results": results or [],
         "stop_reason": None,
         "duration_s": duration_s,
+    }
+
+
+def saved(result_id: str, query: str, rows: list[dict] | None = None, row_count: int | None = None) -> dict:
+    """Запис результату run_query у тій формі, яку пише executor."""
+    return {
+        "result_id": result_id,
+        "query": query,
+        "row_count": len(rows) if rows is not None else row_count,
+        "rows": rows,
     }
 
 
@@ -182,10 +194,39 @@ class TestStepResults:
         executor_graph, _ = fake_executor(count_query("call_1"), answer("4002 рядки"))
         result = executor(state(plan=["Порахувати рядки"]), executor_graph=executor_graph)
 
-        [saved] = result["past_steps"][0]["results"]
-        assert RESULT_ID_PATTERN.match(saved["result_id"])
-        assert saved["query"] == result_store.load(saved["result_id"])["query"], "запит — з result_store"
-        assert "COUNT(*)" in saved["query"]
+        [entry] = result["past_steps"][0]["results"]
+        assert RESULT_ID_PATTERN.match(entry["result_id"])
+        assert entry["query"] == result_store.load(entry["result_id"])["query"], "запит — з result_store"
+        assert "COUNT(*)" in entry["query"]
+
+    def test_small_result_is_kept_whole(self):
+        """Місячна виручка — 12 рядків: у записі кроку всі, з тими самими числами, що в result_store."""
+        monthly = tool_call("run_query", "call_1", table="sales", columns=["month"], aggregation="SUM(revenue)")
+        executor_graph, _ = fake_executor(monthly, answer("Дані готові"))
+        result = executor(state(plan=["Місячна виручка"]), executor_graph=executor_graph)
+
+        [entry] = result["past_steps"][0]["results"]
+        assert entry["row_count"] == 12
+        assert entry["rows"] == result_store.load(entry["result_id"])["rows"]
+
+    def test_big_result_keeps_only_the_count(self):
+        """Денна виручка — 363 рядки: у стан і в запити до моделей лише кількість, рядків немає."""
+        daily = tool_call("run_query", "call_1", table="sales", columns=["date"], aggregation="SUM(revenue)")
+        executor_graph, _ = fake_executor(daily, answer("Дані готові"))
+        result = executor(state(plan=["Денна виручка"]), executor_graph=executor_graph)
+
+        [entry] = result["past_steps"][0]["results"]
+        assert entry["row_count"] == 363
+        assert entry["rows"] is None
+
+    def test_limit_is_preview_rows(self, monkeypatch):
+        """Межа «малого» результату — config.PREVIEW_ROWS: та сама, що для прев'ю моделі в run_query."""
+        monkeypatch.setattr(config, "PREVIEW_ROWS", 5)
+        monthly = tool_call("run_query", "call_1", table="sales", columns=["month"], aggregation="SUM(revenue)")
+        executor_graph, _ = fake_executor(monthly, answer("Дані готові"))
+        result = executor(state(plan=["Місячна виручка"]), executor_graph=executor_graph)
+
+        assert result["past_steps"][0]["results"][0]["rows"] is None
 
     def test_records_every_query_of_the_step(self):
         """Крок перевірки якості робить кілька запитів — у results усі, по порядку, а не лише перший."""
@@ -231,7 +272,7 @@ class TestStepResults:
         previous = done(
             "Отримати місячну виручку",
             "Виручку отримано",
-            results=[{"result_id": "r_1234abcd", "query": "SELECT month, SUM(revenue) AS value FROM sales"}],
+            results=[saved("r_1234abcd", "SELECT month, SUM(revenue) AS value FROM sales", row_count=12)],
         )
         executor_graph, llm = fake_executor(answer("готово"))
         executor(state(plan=["Побудувати прогноз"], past_steps=[previous]), executor_graph=executor_graph)
@@ -242,11 +283,35 @@ class TestStepResults:
 
     def test_replanner_sees_result_ids(self):
         """Replanner планує кроки на кшталт «linear_forecast з result_id r_…» — тож теж їх бачить."""
-        previous = done("Отримати дані", "готово", results=[{"result_id": "r_1234abcd", "query": "SELECT 1"}])
+        previous = done("Отримати дані", "готово", results=[saved("r_1234abcd", "SELECT 1", row_count=1)])
         llm = FakeModel(decision("continue"))
         replanner(state(plan=["Отримати дані", "Прогноз"], past_steps=[previous]), replanner_llm=llm)
 
         assert "r_1234abcd" in text(llm.requests[0])
+
+    def test_responder_sees_the_numbers_of_small_results(self):
+        """Головне: responder бачить самі місячні суми, а не лише «Дані готові»."""
+        rows = [{"month": "2025-03", "value": 5366070.0}, {"month": "2025-04", "value": 4907440.0}]
+        previous = done("Місячна виручка", "Дані готові", results=[saved("r_1234abcd", "SELECT month", rows)])
+        llm = FakeModel(answer(FINAL))
+        responder(state(past_steps=[previous]), responder_llm=llm)
+
+        request = text(llm.requests[0])
+        assert "2025-03" in request and "5366070" in request
+        assert "2025-04" in request and "4907440" in request
+        # кожен рядок даних — окремий рядок тексту, а не repr списку словарів
+        lines = request.splitlines()
+        assert any("2025-03" in line and "5366070" in line and "2025-04" not in line for line in lines)
+        assert "[{" not in request
+        assert request.count("SELECT month") == 1, "запит виводиться один раз"
+
+    def test_big_result_is_shown_as_a_count(self):
+        previous = done("Денна виручка", "Дані готові", results=[saved("r_1234abcd", "SELECT date", row_count=363)])
+        llm = FakeModel(answer(FINAL))
+        responder(state(past_steps=[previous]), responder_llm=llm)
+
+        request = text(llm.requests[0])
+        assert "r_1234abcd" in request and "363" in request
 
 
 # ============================== replanner ==============================

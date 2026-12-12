@@ -49,7 +49,11 @@ def _format_past_steps(past_steps: list) -> str:
         result += f"Крок: {ps['step']}\n"
         result += f"Результат: {ps['answer']}\n"
         for r in ps["results"]:
-            result += f"    result_id {r['result_id']}: {r['query']}\n"
+            result += f"    result_id {r['result_id']} ({r['row_count']} рядків): {r['query']}\n"
+            if r["rows"] is not None:
+                for row in r["rows"]:
+                    result += "        " + ", ".join(f"{k}={v}" for k, v in row.items()) + "\n"
+
     return result
 
 
@@ -61,7 +65,17 @@ def _query_results(messages: list) -> list[dict]:
             envelope = json.loads(m.content)
             if envelope["status"] == "ok":
                 result_id = envelope["data"]["result_id"]
-                found.append({"result_id": result_id, "query": result_store.load(result_id)["query"]})
+                stored = result_store.load(result_id)
+                row_count = len(stored["rows"])
+                rows = stored["rows"] if row_count <= config.PREVIEW_ROWS else None
+                found.append(
+                    {
+                        "result_id": result_id,
+                        "query": stored["query"],
+                        "row_count": row_count,
+                        "rows": rows,
+                    }
+                )
     return found
 
 
