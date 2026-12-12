@@ -7,6 +7,7 @@
 import sys
 from pathlib import Path
 
+from langchain_core.runnables.graph import NodeStyles
 from langgraph.checkpoint.memory import InMemorySaver
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +17,14 @@ import agent
 import plan_execute
 
 OUTPUT = ROOT / "docs" / "graphs.md"
+
+# Стандартні кольори LangGraph задають лише світлу заливку, а колір тексту бере тема. У темній темі
+# GitHub текст світлий, і на світлій заливці підписи вузлів не читаються — тож текст явно темний.
+STYLES = NodeStyles(
+    default="fill:#f2f0ff,color:#1f1f1f,line-height:1.2",
+    first="fill-opacity:0",
+    last="fill:#bfb6fc,color:#1f1f1f",
+)
 
 
 def main() -> None:
@@ -28,9 +37,9 @@ def main() -> None:
         "# Схеми графів\n\n"
         "Згенеровано `scripts/draw_graphs.py` через `graph.get_graph().draw_mermaid()`.\n\n"
         "## ReAct-агент з підтвердженням видалення\n\n"
-        f"```mermaid\n{react.get_graph().draw_mermaid()}```\n\n"
+        f"```mermaid\n{react.get_graph().draw_mermaid(node_colors=STYLES)}```\n\n"
         "## Plan-and-Execute\n\n"
-        f"```mermaid\n{pe.get_graph().draw_mermaid()}```\n"
+        f"```mermaid\n{pe.get_graph().draw_mermaid(node_colors=STYLES)}```\n"
     )
     OUTPUT.parent.mkdir(exist_ok=True)
     OUTPUT.write_text(text, encoding="utf-8")
