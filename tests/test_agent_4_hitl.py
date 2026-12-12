@@ -21,6 +21,7 @@
 Модель — FakeModel, checkpointer — InMemorySaver (у тесті на перезапуск — SqliteSaver на файлі).
 """
 
+import csv
 import json
 import sqlite3
 
@@ -29,10 +30,11 @@ from fakes import FakeModel, answer, count_query, tool_call
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
-from tool_helpers import FACTS
+from tool_helpers import FACTS, ok
 
+import config
 import db
-from agent import WRITE_TOOLS, build_graph, resume, run_agent
+from agent import WRITE_TOOLS, build_graph, preview_deletion, resume, run_agent
 from tools import delete_records
 
 QUESTION = "Видали тестові замовлення"
@@ -217,3 +219,58 @@ class TestResume:
 
         assert len(db.deleted_row_ids()) == TEST_ORDERS
         assert result["messages"][-1].content == "Видалено."
+
+
+# ============================== Що побачить людина на паузі ==============================
+
+
+def csv_rows() -> list[dict]:
+    with config.SALES_CSV.open(encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+class TestDeletionPreview:
+    """preview_deletion(table, where_clause) → {"rows": int, "revenue": float} або {"error": str}.
+
+    Демо del1: модель видалила за списком row_id IN (61, 134, ...). Умова точна, але людина на паузі
+    не може зрозуміти, що це тестові замовлення. CLI на паузі для кожного виклику delete_records
+    рахує тією самою умовою, скільки рядків буде позначено і яку виручку вони дають — кодом,
+    незалежно від того, як модель сформулювала умову. Нічого не видаляє.
+    """
+
+    def test_counts_rows_and_revenue_of_the_condition(self):
+        test_rows = [r for r in csv_rows() if r["customer"] == "TEST"]
+        preview = preview_deletion("sales", "customer = 'TEST'")
+
+        assert preview["rows"] == len(test_rows) == TEST_ORDERS
+        assert preview["revenue"] == pytest.approx(sum(float(r["revenue"]) for r in test_rows))
+
+    def test_revenue_is_not_the_row_count(self):
+        """У тестових замовлень ціна 1 грн, тож 20 рядків дають 20 грн — збіг, що ховає помилку.
+        Ноутбуки з помилкою в ціні: 2 рядки, а виручка — сотні тисяч гривень."""
+        typos = [r for r in csv_rows() if r["category"] == "ноутбуки" and float(r["unit_price"]) > 100000]
+        preview = preview_deletion("sales", "category = 'ноутбуки' AND unit_price > 100000")
+
+        assert preview["rows"] == len(typos) == 2
+        assert preview["revenue"] == pytest.approx(sum(float(r["revenue"]) for r in typos))
+        assert preview["revenue"] > 100_000
+
+    def test_row_id_list_gives_the_same_picture(self):
+        """Саме випадок del1: за номерами рядків людина бачить ті самі 20 рядків і їхню виручку."""
+        ids = [i for i, r in enumerate(csv_rows(), start=1) if r["customer"] == "TEST"]
+        by_ids = preview_deletion("sales", f"row_id IN ({', '.join(map(str, ids))})")
+        assert by_ids == preview_deletion("sales", "customer = 'TEST'")
+
+    def test_previews_nothing_changes(self):
+        preview_deletion("sales", "customer = 'TEST'")
+        assert db.deleted_row_ids() == set()
+
+    def test_already_deleted_rows_are_not_counted(self):
+        """Повторне видалення нічого нового не позначить — і прев'ю має показати 0, а не 20."""
+        ok(delete_records, table="sales", where_clause="customer = 'TEST'")
+        assert preview_deletion("sales", "customer = 'TEST'") == {"rows": 0, "revenue": 0.0}
+
+    def test_bad_condition_is_an_error_not_a_crash(self):
+        """Умову писала модель: якщо вона хибна, CLI має показати це людині, а не впасти."""
+        preview = preview_deletion("sales", "region = 'Kyiv'")
+        assert "Київ" in preview["error"]

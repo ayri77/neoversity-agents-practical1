@@ -3,6 +3,7 @@
 інструменти — у tools.py
 """
 
+import json
 import sqlite3
 import sys
 import time
@@ -82,22 +83,6 @@ def run_agent(graph: Runnable, question: str, thread_config=None) -> dict:
     return graph.invoke(initial_state, thread_config)
 
 
-def resume(graph: Runnable, thread_config, approved: bool) -> dict:
-    """Продовжити прогін після паузи перед write_tools: approved — виконати, інакше — ToolMessage з відмовою на кожен виклик"""
-    snapshot = graph.get_state(thread_config)
-    if snapshot.next != ("write_tools",):
-        raise ValueError(f"Немає паузи перед видаленням у потоці {thread_config['configurable']['thread_id']}")
-    if not approved:
-        messages = snapshot.values["messages"]
-        calls = messages[-1].tool_calls
-        update_messages = []
-        for call in calls:
-            update_messages.append(ToolMessage(_error(REJECTED), tool_call_id=call["id"], name=call["name"]))
-        graph.update_state(thread_config, {"messages": update_messages}, as_node="write_tools")
-
-    return graph.invoke(None, thread_config)
-
-
 # ============================== Вузли графа ==============================
 
 
@@ -160,6 +145,39 @@ def build_graph(llm: Runnable, checkpointer: BaseCheckpointSaver | None = None, 
     )
 
 
+# ============================== Підтвердження людини (HITL) ==============================
+
+
+def resume(graph: Runnable, thread_config, approved: bool) -> dict:
+    """Продовжити прогін після паузи перед write_tools: approved — виконати, інакше — ToolMessage з відмовою на кожен виклик"""
+    snapshot = graph.get_state(thread_config)
+    if snapshot.next != ("write_tools",):
+        raise ValueError(f"Немає паузи перед видаленням у потоці {thread_config['configurable']['thread_id']}")
+    if not approved:
+        messages = snapshot.values["messages"]
+        calls = messages[-1].tool_calls
+        update_messages = []
+        for call in calls:
+            update_messages.append(ToolMessage(_error(REJECTED), tool_call_id=call["id"], name=call["name"]))
+        graph.update_state(thread_config, {"messages": update_messages}, as_node="write_tools")
+
+    return graph.invoke(None, thread_config)
+
+
+def preview_deletion(table: str, where_clause: str) -> dict:
+    """Що побачить людина на паузі: скільки рядків і яку виручку позначить ця умова. Рахує через run_query, нічого не змінює; хибна умова → {"error": ...}"""
+    found = {}
+    for key, aggregation in (("rows", "COUNT(*)"), ("revenue", "SUM(revenue)")):
+        envelope = json.loads(
+            run_query.invoke({"table": table, "columns": [], "aggregation": aggregation, "where_clause": where_clause})
+        )
+        if envelope["status"] == "error":
+            return {"error": envelope["error"]}
+        found[key] = envelope["data"]["rows"][0]["value"] or 0
+
+    return found
+
+
 # ============================== Запуск ==============================
 
 
@@ -195,6 +213,12 @@ def main():
         print("Використовуй agent.py <thread_id> --approve | --reject")
         for call in snapshot.values["messages"][-1].tool_calls:
             print(f"  {call['name']}: {call['args']}")
+            if call["name"] == "delete_records":
+                preview = preview_deletion(call["args"]["table"], call["args"]["where_clause"])
+                if "error" in preview:
+                    print(f"    умова з помилкою: {preview['error']}")
+                else:
+                    print(f"    буде позначено: {preview['rows']} рядків, виручка {preview['revenue']:,.0f} грн")
     else:
         for m in snapshot.values["messages"]:
             m.pretty_print()
