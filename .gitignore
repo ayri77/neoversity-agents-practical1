@@ -5,6 +5,7 @@ __pycache__/
 .env
 data/real/
 runs/
+.coverage
 
 # стан агента (SqliteSaver) — локальний; службові файли SQLite теж
 agent_state.db*
