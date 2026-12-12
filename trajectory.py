@@ -78,7 +78,7 @@ def build_trajectory(result: dict) -> dict:
 
 
 def save_trajectory(result: dict, path: Path | None = None) -> None:
-    """Записати траєкторію прогону в config.TRAJECTORY_PATH/trajectory.json."""
+    """Записати траєкторію прогону у path, за замовчуванням config.TRAJECTORY_PATH."""
     trajectory = build_trajectory(result)
 
     path = path or config.TRAJECTORY_PATH

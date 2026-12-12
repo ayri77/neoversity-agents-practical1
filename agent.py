@@ -15,6 +15,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
 import config
+from knowledge import search_knowledge
 from prompts import SYSTEM_PROMPTS
 from safety import guard
 from tools import describe_stats, detect_anomalies, linear_forecast, run_query
@@ -22,7 +23,7 @@ from trajectory import save_trajectory
 
 # ============================== Налаштування агента ==============================
 
-LLM_TOOLS = [run_query, describe_stats, detect_anomalies, linear_forecast]
+LLM_TOOLS = [run_query, describe_stats, detect_anomalies, linear_forecast, search_knowledge]
 
 
 # ============================== Стан графа ==============================
