@@ -3,6 +3,8 @@
 інструменти — у tools.py
 """
 
+import sqlite3
+import sys
 import time
 from functools import partial
 
@@ -11,6 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
@@ -53,16 +56,17 @@ def _make_llm(timeout: int) -> BaseChatModel:
     return llm
 
 
-def prepare_agent() -> Runnable:
+def prepare_agent(checkpointer: BaseCheckpointSaver | None = None, allow_writes: bool = False) -> Runnable:
     """Створити моделі для вузла agent і зібрати граф."""
     if config.PROMPT_VERSION not in SYSTEM_PROMPTS:
         raise PromptsError(
             f"Обрано невідомий системний промпт: {config.PROMPT_VERSION}. Є: {', '.join(SYSTEM_PROMPTS)}"
         )
     llm = _make_llm(config.LLM_TIMEOUT_S)
-    llm = llm.bind_tools(LLM_TOOLS)
+    tools = LLM_TOOLS + WRITE_TOOLS if allow_writes else LLM_TOOLS
+    llm = llm.bind_tools(tools)
 
-    graph = build_graph(llm)
+    graph = build_graph(llm, checkpointer, allow_writes)
 
     return graph
 
@@ -88,7 +92,7 @@ def resume(graph: Runnable, thread_config, approved: bool) -> dict:
         calls = messages[-1].tool_calls
         update_messages = []
         for call in calls:
-            update_messages.append(ToolMessage(_error(REJECTED), tool_call_id=call["id"]))
+            update_messages.append(ToolMessage(_error(REJECTED), tool_call_id=call["id"], name=call["name"]))
         graph.update_state(thread_config, {"messages": update_messages}, as_node="write_tools")
 
     return graph.invoke(None, thread_config)
@@ -159,14 +163,47 @@ def build_graph(llm: Runnable, checkpointer: BaseCheckpointSaver | None = None, 
 # ============================== Запуск ==============================
 
 
+def main():
+
+    if len(sys.argv) < 3:
+        print('Використання: agent.py <thread_id> "питання" | --approve | --reject')
+        return
+
+    config.RUNS_DIR.mkdir(exist_ok=True)
+    conn = sqlite3.connect(config.AGENT_CHECKPOINT_PATH, check_same_thread=False)
+    checkpointer = SqliteSaver(conn)
+
+    graph = prepare_agent(checkpointer, allow_writes=True)
+
+    thread_id = sys.argv[1]
+    run_config = {"configurable": {"thread_id": thread_id}}
+    arg2 = sys.argv[2]
+
+    if arg2 in ("--approve", "--reject"):
+        try:
+            resume(graph, run_config, approved=(arg2 == "--approve"))
+        except ValueError as e:
+            print(e)
+            conn.close()
+            return
+    else:
+        run_agent(graph, arg2, run_config)
+
+    snapshot = graph.get_state(run_config)
+    if snapshot.next == ("write_tools",):
+        print("⏸ Чекає підтвердження")
+        print("Використовуй agent.py <thread_id> --approve | --reject")
+        for call in snapshot.values["messages"][-1].tool_calls:
+            print(f"  {call['name']}: {call['args']}")
+    else:
+        for m in snapshot.values["messages"]:
+            m.pretty_print()
+        print("steps =", snapshot.values["steps"])
+        print("stop_reason =", snapshot.values["stop_reason"])
+        save_trajectory(snapshot.values)
+
+    conn.close()
+
+
 if __name__ == "__main__":
-    graph = prepare_agent()
-
-    sample_query = "Яка виручка по місяцях за 2025 рік, у якому місяці найбільше зростання, чи є аномалії і який прогноз на наступний квартал?"
-    out = run_agent(graph, sample_query)
-    save_trajectory(out)
-
-    for m in out["messages"]:
-        m.pretty_print()
-    print("steps =", out["steps"])
-    print("stop_reason =", out["stop_reason"])
+    main()
