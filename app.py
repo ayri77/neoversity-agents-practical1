@@ -1,6 +1,7 @@
 """Веб-сторінка агента-аналітика: чат з ReAct-агентом і підтвердження видалення (HITL).
 
 Запуск: uv run --env-file .env streamlit run app.py — сторінка відкриється на http://localhost:8501.
+Якщо задано змінну оточення APP_PASSWORD, сторінка спершу питає пароль (для публічного демо).
 
 Як працює Streamlit: увесь цей файл виконується згори донизу заново на кожну дію людини — відкриття сторінки,
 питання, клік по кнопці. Тож чат тут ніде не зберігається: на кожному прогоні він малюється зі стану потоку
@@ -9,6 +10,8 @@
 Що показувати, вирішує ui_view.py (chat_items, pending_calls); тут — лише малювання й кнопки.
 """
 
+import hmac
+import os
 import re
 import sqlite3
 import uuid
@@ -20,6 +23,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 # а from-імпорт запам'ятав би справжню функцію ще до підміни
 import agent
 import config
+import db
 import knowledge
 from ui_view import chat_items, data_rows, filter_rows, pending_calls, summary
 
@@ -101,9 +105,34 @@ def new_thread_id() -> str:
     return f"ui-{uuid.uuid4().hex[:8]}"
 
 
+def password_ok() -> bool:
+    """Чи можна показувати сторінку. Без APP_PASSWORD (локальний запуск) — завжди так.
+
+    На Community Cloud секрет верхнього рівня з Secrets стає змінною оточення, на Render її задають
+    у налаштуваннях сервісу — тож код один для обох. Правильний пароль запам'ятовується в st.session_state:
+    інакше його питало б на кожен клік, бо кожен клік — новий прогін скрипта.
+    """
+    expected = os.environ.get("APP_PASSWORD")
+    if not expected or st.session_state.get("authenticated"):
+        return True
+    entered = st.text_input("Пароль", type="password", key="password")
+    if not entered:
+        return False
+    # compare_digest — порівняння за сталий час; рядки str він приймає лише ASCII, тому байти
+    if hmac.compare_digest(entered.encode(), expected.encode()):
+        st.session_state["authenticated"] = True
+        st.rerun()  # перемалювати вже без поля пароля
+    st.error("Неправильний пароль.")
+    return False
+
+
 st.set_page_config(page_title="Аналітик продажів", page_icon="📊")
 st.title("📊 Аналітик продажів")
 st.caption("Продажі магазину електроніки за 2025 рік. Видалення даних — лише після вашого підтвердження.")
+
+# до пароля — ані чату, ані графа: модель не створюється й ключ OpenAI не витрачається
+if not password_ok():
+    st.stop()
 
 # перше відкриття сторінки — нова розмова; далі той самий thread_id до кнопки «Нова розмова»
 if "thread_id" not in st.session_state:
@@ -115,6 +144,17 @@ with st.sidebar:
     if st.button("Нова розмова", key="new_chat"):
         st.session_state["thread_id"] = new_thread_id()
     st.caption(f"Розмова: {st.session_state['thread_id']}")
+
+    # оверлей видалень один на сервер: на демо видалене одним відвідувачем побачать усі — тому скидання
+    deleted = len(db.deleted_row_ids())
+    if st.button(
+        f"Скинути видалення ({deleted})",
+        key="reset_deletions",
+        disabled=not deleted,
+        help="Повернути всі рядки, які агент позначив як видалені. Вихідні дані не змінювались.",
+    ):
+        db.clear_deletions()
+        st.rerun()  # таблиця й лічильник — уже без позначок
 
 graph = get_graph()
 thread_config = {"configurable": {"thread_id": st.session_state["thread_id"]}}

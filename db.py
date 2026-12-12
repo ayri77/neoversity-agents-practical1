@@ -45,6 +45,20 @@ def mark_deleted(row_ids: list[int], where_clause: str) -> int:
     return len(new)
 
 
+def clear_deletions() -> int:
+    """Знімає всі позначки видалення: агент знову бачить усі рядки. Повертає, скільки рядків було позначено.
+
+    Для публічного демо: оверлей один на сервер, і видалене одним відвідувачем бачили б усі наступні.
+    Вихідний CSV не змінювався, тож нічого не втрачається.
+    """
+    path = config.DELETIONS_PATH
+    if not path.exists():
+        return 0
+    cleared = len(deleted_row_ids())
+    path.unlink()
+    return cleared
+
+
 def connect() -> sqlite3.Connection:
     """Нове з'єднання: таблиця sales без видалених рядків, запис заборонено (PRAGMA query_only)."""
     columns = config.TABLES["sales"]
