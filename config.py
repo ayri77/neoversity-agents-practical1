@@ -51,7 +51,7 @@ LLM_TIMEOUT_S = 60  # межа одного запиту до моделі
 PROMPT_VERSION = "2"
 PLANNER_PROMPT_VERSION = "1"
 REPLANNER_PROMPT_VERSION = "1"
-RESPONDER_PROMPT_VERSION = "1"
+RESPONDER_PROMPT_VERSION = "2"
 
 # Захист ReAct-циклу (вимоги завдання)
 MAX_STEPS = 10  # скільки разів за прогін можна викликати модель
@@ -64,7 +64,7 @@ TRAJECTORY_PATH = ROOT / "trajectory.json"
 
 # кожен крок плану виконує ReAct-агент зі своїми MAX_STEPS і AGENT_TIMEOUT_S; ці межі — на весь прогін
 MAX_EXECUTED_STEPS = 8  # 1 + 8 × 2 + 1 = 18 переходів графа, нижче recursion_limit LangGraph (25)
-MAX_REPLANS = 2  # скільки разів replanner може змінити план; далі — лише continue або finish
+MAX_REPLANS = 3  # скільки разів replanner може змінити план; далі — лише continue або finish
 MAX_TOTAL_S = 600  # сума часу виконавця на всіх кроках; planner і replanner сюди не входять
 HISTORY_TURNS = 3  # скільки попередніх питань цього thread бачить planner
 

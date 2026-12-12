@@ -1,3 +1,4 @@
+import json
 import operator
 import sqlite3
 import sys
@@ -13,6 +14,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 import config
+import result_store
 from agent import LLM_TOOLS, _make_llm, prepare_agent, run_agent
 from planning import Plan, ReplanDecision
 from prompts import PLANNER_PROMPT, REPLANNER_PROMPT, RESPONDER_PROMPT, schema_fields, tools_menu
@@ -46,7 +48,21 @@ def _format_past_steps(past_steps: list) -> str:
     for ps in past_steps:
         result += f"Крок: {ps['step']}\n"
         result += f"Результат: {ps['answer']}\n"
+        for r in ps["results"]:
+            result += f"    result_id {r['result_id']}: {r['query']}\n"
     return result
+
+
+def _query_results(messages: list) -> list[dict]:
+    """Успішні run_query кроку: result_id і SQL-запит з result_store, по порядку виконання."""
+    found = []
+    for m in messages:
+        if isinstance(m, ToolMessage) and m.name == "run_query":
+            envelope = json.loads(m.content)
+            if envelope["status"] == "ok":
+                result_id = envelope["data"]["result_id"]
+                found.append({"result_id": result_id, "query": result_store.load(result_id)["query"]})
+    return found
 
 
 def planner(state: PlanExecuteState, planner_llm: Runnable) -> Command[Literal["executor", "responder"]]:
@@ -90,10 +106,18 @@ def executor(state: PlanExecuteState, executor_graph: Runnable) -> dict:
     response = out["messages"][-1].content
     tools = [m.name for m in out["messages"] if isinstance(m, ToolMessage)]
     stop_reason = out["stop_reason"]
+    results = _query_results(out["messages"])
 
     return {
         "past_steps": [
-            {"step": step, "answer": response, "duration_s": end - start, "tools": tools, "stop_reason": stop_reason}
+            {
+                "step": step,
+                "answer": response,
+                "duration_s": end - start,
+                "tools": tools,
+                "stop_reason": stop_reason,
+                "results": results,
+            }
         ]
     }
 

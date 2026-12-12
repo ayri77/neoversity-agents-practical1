@@ -6,19 +6,25 @@ Planner і replanner у живому прогоні — моделі з with_str
 
 Запис кроку в past_steps (його пише executor):
     {"step": текст кроку, "answer": фінальна відповідь виконавця, "tools": назви виконаних інструментів,
-     "stop_reason": чому зупинився виконавець або None, "duration_s": скільки тривав крок}
+     "results": [{"result_id", "query"}] — успішні run_query кроку, "stop_reason": чому зупинився
+     виконавець або None, "duration_s": скільки тривав крок}
+
+results збирає код, а не модель: живий прогін показав, що виконавець не пише result_id у відповідь,
+і крок прогнозу не мав чого передати в linear_forecast.
 """
 
-from fakes import FakeModel, answer, count_query
+from fakes import FakeModel, answer, count_query, tool_call
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 
 import config
+import result_store
 from agent import LLM_TOOLS
 from agent import build_graph as build_agent_graph
 from plan_execute import OFF_TOPIC_ANSWER, RUN_STOP_REASONS, build_graph, executor, planner, replanner, responder
 from planning import Plan, ReplanDecision
 from prompts import PLANNER_PROMPT, REPLANNER_PROMPT, RESPONDER_PROMPT
+from result_store import RESULT_ID_PATTERN
 from safety import STOP_REASONS
 
 QUERY = "Яка виручка по місяцях і чи є аномалії?"
@@ -40,9 +46,16 @@ def decision(action: str, steps: list[str] | None = None) -> ReplanDecision:
     return ReplanDecision(reasoning="Міркування", action=action, updated_steps=steps)
 
 
-def done(step: str, answer_text: str, duration_s: float = 1.0) -> dict:
+def done(step: str, answer_text: str, duration_s: float = 1.0, results: list | None = None) -> dict:
     """Виконаний крок у тій формі, яку пише executor."""
-    return {"step": step, "answer": answer_text, "tools": [], "stop_reason": None, "duration_s": duration_s}
+    return {
+        "step": step,
+        "answer": answer_text,
+        "tools": [],
+        "results": results or [],
+        "stop_reason": None,
+        "duration_s": duration_s,
+    }
 
 
 def state(**overrides) -> dict:
@@ -160,6 +173,80 @@ class TestExecutor:
         assert entry["stop_reason"] == "loop"
         assert entry["tools"] == ["run_query"], "повтор не виконується: у tools — лише те, що справді виконалось"
         assert entry["answer"] == STOP_REASONS["loop"], "відповідь кроку — повідомлення запобіжника"
+
+
+class TestStepResults:
+    """result_id кроку переходить у наступні кроки кодом, а не через пам'ять моделі."""
+
+    def test_records_run_query_results(self):
+        executor_graph, _ = fake_executor(count_query("call_1"), answer("4002 рядки"))
+        result = executor(state(plan=["Порахувати рядки"]), executor_graph=executor_graph)
+
+        [saved] = result["past_steps"][0]["results"]
+        assert RESULT_ID_PATTERN.match(saved["result_id"])
+        assert saved["query"] == result_store.load(saved["result_id"])["query"], "запит — з result_store"
+        assert "COUNT(*)" in saved["query"]
+
+    def test_records_every_query_of_the_step(self):
+        """Крок перевірки якості робить кілька запитів — у results усі, по порядку, а не лише перший."""
+        executor_graph, _ = fake_executor(
+            count_query("call_1"),
+            count_query("call_2", "category = 'ноутбуки'"),
+            answer("4002 рядки, з них 752 ноутбуки"),
+        )
+        result = executor(state(plan=["Порахувати рядки"]), executor_graph=executor_graph)
+
+        results = result["past_steps"][0]["results"]
+        assert len(results) == 2
+        assert "ноутбуки" not in results[0]["query"]
+        assert "ноутбуки" in results[1]["query"]
+
+    def test_failed_query_is_not_recorded(self):
+        """run_query повернув error — result_id немає, записувати нічого."""
+        bad = tool_call(
+            "run_query",
+            "call_1",
+            table="sales",
+            columns=["month"],
+            aggregation="SUM(revenue)",
+            where_clause="month = '2025-03-01'",
+        )
+        executor_graph, _ = fake_executor(bad, answer("не вдалося"))
+        result = executor(state(plan=["Виручка за березень"]), executor_graph=executor_graph)
+
+        entry = result["past_steps"][0]
+        assert entry["tools"] == ["run_query"]
+        assert entry["results"] == []
+
+    def test_other_tools_are_not_recorded(self):
+        """result_id дає лише run_query; виклики аналізу в results не потрапляють."""
+        forecast = tool_call("linear_forecast", "call_1", values=[1.0, 2.0, 3.0], periods_ahead=1)
+        executor_graph, _ = fake_executor(forecast, answer("прогноз 4"))
+        result = executor(state(plan=["Прогноз"]), executor_graph=executor_graph)
+
+        assert result["past_steps"][0]["results"] == []
+
+    def test_next_step_gets_previous_result_ids(self):
+        """Наступний крок бачить result_id і запит попереднього — і може передати його в інструмент."""
+        previous = done(
+            "Отримати місячну виручку",
+            "Виручку отримано",
+            results=[{"result_id": "r_1234abcd", "query": "SELECT month, SUM(revenue) AS value FROM sales"}],
+        )
+        executor_graph, llm = fake_executor(answer("готово"))
+        executor(state(plan=["Побудувати прогноз"], past_steps=[previous]), executor_graph=executor_graph)
+
+        task = text(llm.requests[0])
+        assert "r_1234abcd" in task
+        assert "SELECT month, SUM(revenue) AS value FROM sales" in task
+
+    def test_replanner_sees_result_ids(self):
+        """Replanner планує кроки на кшталт «linear_forecast з result_id r_…» — тож теж їх бачить."""
+        previous = done("Отримати дані", "готово", results=[{"result_id": "r_1234abcd", "query": "SELECT 1"}])
+        llm = FakeModel(decision("continue"))
+        replanner(state(plan=["Отримати дані", "Прогноз"], past_steps=[previous]), replanner_llm=llm)
+
+        assert "r_1234abcd" in text(llm.requests[0])
 
 
 # ============================== replanner ==============================
@@ -376,3 +463,11 @@ class TestPrompts:
 
     def test_off_topic_answer_is_about_sales(self):
         assert "продаж" in OFF_TOPIC_ANSWER.lower()
+
+    def test_responder_does_not_compute_on_its_own(self):
+        """Живий прогін на версії 1: крок прогнозу не дав чисел, а responder вигадав прогноз сам.
+        Версія 2 забороняє рахувати те, що мав порахувати інструмент. Версію 1 не правимо — на ній був прогін."""
+        assert config.RESPONDER_PROMPT_VERSION != "1"
+        prompt = RESPONDER_PROMPT[config.RESPONDER_PROMPT_VERSION].lower()
+        assert "не рахуй сам" in prompt
+        assert "1" in RESPONDER_PROMPT, "попередня версія лишається в prompts.py"
