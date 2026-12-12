@@ -46,6 +46,15 @@ MONTH_VS_FULL_DATE = re.compile(
     re.IGNORECASE,
 )
 
+# order_id NOT IN (<замовлення, що повторюються>) виключає не лише зайві копії, а й оригінал: справжні
+# замовлення зникають. Прогони P&E t1 і t4 так «очистили» дані — червень на 188 070 грн менший.
+# Перелік дублів (order_id IN (...) без NOT) дозволений: так чекліст їх показує.
+ALL_DUPLICATE_COPIES = re.compile(
+    r"\border_id\s+not\s+in\s*\(\s*select\s+order_id\s+from\s+sales\s+group\s+by\s+order_id\s+"
+    r"having\s+count\(\s*\*\s*\)\s*(?:>\s*1|>=\s*2)\s*\)",
+    re.IGNORECASE,
+)
+
 # Колонки-довідники (region, category, channel) порівнюються лише з тими значеннями, що є в даних.
 # Порівняння тексту в SQLite точне, а COLLATE NOCASE кирилиці не знає: умова category = 'Ноутбуки'
 # не збігається ні з чим і мовчки змінює результат (прогін P&E t2 так залишив помилки в ціні
@@ -201,11 +210,12 @@ def _lookup_values(v: str) -> list[tuple[str, str]]:
 def _check_where(v: str) -> str:
     """Перевіряє умову WHERE; ValueError з поясненням, що не так і як правильно.
 
-    Спільна для run_query і delete_records. Три перевірки:
+    Спільна для run_query і delete_records. Чотири перевірки:
     - FORBIDDEN_WHERE — небезпечні конструкції (друга команда, коментар, зміна даних);
     - MONTH_VS_FULL_DATE — month у парі з повною датою: SQL виконає, але загубить місяць;
+    - ALL_DUPLICATE_COPIES — виключення всіх копій дублів: SQL виконає, але зникнуть і оригінали;
     - довідники — значення region/category/channel, якого немає в даних: SQL виконає, але нічого не знайде.
-    Дві останні ловлять запити, що працюють без помилки, але рахують не те. Текст помилки читає модель,
+    Три останні ловлять запити, що працюють без помилки, але рахують не те. Текст помилки читає модель,
     тож він каже, як виправити виклик.
     """
     m = FORBIDDEN_WHERE.search(v)
@@ -214,6 +224,12 @@ def _check_where(v: str) -> str:
 
     if MONTH_VS_FULL_DATE.search(v):
         raise ValueError("month має формат YYYY-MM: порівнюй з місяцем ('2025-01') або фільтруй за date ('2025-01-01')")
+
+    if ALL_DUPLICATE_COPIES.search(v):
+        raise ValueError(
+            "умова виключає оригінали разом з дублями. Щоб залишити одну копію: "
+            "row_id IN (SELECT MIN(row_id) FROM sales GROUP BY order_id)"
+        )
 
     for column, val in _lookup_values(v):
         if val not in config.COLUMN_VALUES[column.lower()]:

@@ -238,6 +238,82 @@ class TestColumnValues:
             DeleteRecordsInput(table="sales", where_clause="category = 'Ноутбуки' AND unit_price > 100000")
 
 
+DUPLICATE_ORDERS = "SELECT order_id FROM sales GROUP BY order_id HAVING COUNT(*) > 1"
+KEEP_ONE_COPY = "row_id IN (SELECT MIN(row_id) FROM sales GROUP BY order_id)"
+
+
+class TestDuplicateFilter:
+    """order_id NOT IN (<замовлення-дублі>) виключає не лише зайві копії, а й оригінал.
+
+    Прогони P&E t1 і t4 саме так «очистили» дані: червень вийшов 4 845 860 замість 5 033 930 —
+    зникли 9 справжніх замовлень. Рецепт у базі знань був, модель його знайшла і не використала.
+    _check_where відхиляє цю конструкцію, а в помилці дає правильну: KEEP_ONE_COPY.
+    Сам перелік дублів (order_id IN (...)) — дозволений: так чекліст їх показує.
+    """
+
+    @pytest.mark.parametrize(
+        "where_clause",
+        [
+            f"order_id NOT IN ({DUPLICATE_ORDERS})",
+            "order_id not in (select order_id from sales group by order_id having count(*) > 1)",
+            "ORDER_ID  NOT  IN  ( SELECT order_id FROM sales GROUP BY order_id HAVING COUNT( * )>1 )",
+            "order_id NOT IN (SELECT order_id FROM sales GROUP BY order_id HAVING COUNT(*) >= 2)",
+            # умова очищення з прогону t4 цілком
+            (
+                "month BETWEEN '2025-01' AND '2025-12' AND customer <> 'TEST' AND unit_price > 1 AND order_id NOT IN "
+                "(SELECT order_id FROM sales GROUP BY order_id HAVING COUNT(*) > 1) AND (category <> 'ноутбуки' "
+                "OR unit_price <= 200000)"
+            ),
+        ],
+    )
+    def test_rejects_excluding_all_copies(self, where_clause):
+        with pytest.raises(ValidationError):
+            RunQueryInput(table="sales", columns=["month"], aggregation="SUM(revenue)", where_clause=where_clause)
+
+    @pytest.mark.parametrize(
+        "where_clause",
+        [
+            f"order_id IN ({DUPLICATE_ORDERS})",  # показати дублі — крок чекліста
+            KEEP_ONE_COPY,
+            f"customer <> 'TEST' AND {KEEP_ONE_COPY}",
+            # умова видалення з демо del2: зайві копії, оригінали лишаються
+            f"row_id NOT IN (SELECT MIN(row_id) FROM sales GROUP BY order_id) AND order_id IN ({DUPLICATE_ORDERS})",
+        ],
+    )
+    def test_accepts_listing_duplicates_and_keeping_one_copy(self, where_clause):
+        RunQueryInput(table="sales", columns=["month"], aggregation="SUM(revenue)", where_clause=where_clause)
+
+    def test_error_gives_the_recipe(self):
+        """Модель має з повідомлення дізнатися, як правильно, — як із month."""
+        response = call(
+            run_query,
+            table="sales",
+            columns=["month"],
+            aggregation="SUM(revenue)",
+            where_clause=f"order_id NOT IN ({DUPLICATE_ORDERS})",
+        )
+        assert response["status"] == "error"
+        assert "MIN(row_id)" in response["error"]
+
+    def test_recipe_gives_the_clean_june(self):
+        """Підказка з помилки справді правильна: у червні лише дублі, і рецепт дає чистий червень."""
+        data = ok(
+            run_query,
+            table="sales",
+            columns=["month"],
+            aggregation="SUM(revenue)",
+            where_clause=f"month = '2025-06' AND {KEEP_ONE_COPY}",
+        )
+        assert data["rows"][0]["value"] == pytest.approx(FACTS["monthly_revenue_clean"]["2025-06"], abs=1)
+
+    def test_delete_records_is_guarded_too(self):
+        """Видалення з цією умовою позначило б усе, крім дублів, — майже всю таблицю."""
+        from tools import DeleteRecordsInput
+
+        with pytest.raises(ValidationError):
+            DeleteRecordsInput(table="sales", where_clause=f"order_id NOT IN ({DUPLICATE_ORDERS})")
+
+
 class TestRunQueryTool:
     """run_query: SQL з GROUP BY/ORDER BY, прев'ю замість усіх рядків, помилки — конвертом."""
 
