@@ -26,7 +26,7 @@ __tools = run_query, describe_stats, detect_anomalies, linear_forecast, search_k
 	tools --> agent;
 	write_tools --> agent;
 	classDef default fill:#f2f0ff,color:#1f1f1f,line-height:1.2
-	classDef first fill-opacity:0
+	classDef first fill:#ffffff,color:#1f1f1f
 	classDef last fill:#bfb6fc,color:#1f1f1f
 ```
 
@@ -53,6 +53,6 @@ graph TD;
 	replanner -.-> responder;
 	responder --> __end__;
 	classDef default fill:#f2f0ff,color:#1f1f1f,line-height:1.2
-	classDef first fill-opacity:0
+	classDef first fill:#ffffff,color:#1f1f1f
 	classDef last fill:#bfb6fc,color:#1f1f1f
 ```

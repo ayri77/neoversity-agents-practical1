@@ -22,7 +22,7 @@ OUTPUT = ROOT / "docs" / "graphs.md"
 # GitHub текст світлий, і на світлій заливці підписи вузлів не читаються — тож текст явно темний.
 STYLES = NodeStyles(
     default="fill:#f2f0ff,color:#1f1f1f,line-height:1.2",
-    first="fill-opacity:0",
+    first="fill:#ffffff,color:#1f1f1f",
     last="fill:#bfb6fc,color:#1f1f1f",
 )
 
