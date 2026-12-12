@@ -160,6 +160,12 @@ class TestPage:
         text = " ".join(md.value for md in tab(page, "Дані").markdown).replace(" ", "").replace(",", "")
         assert str(FACTS["rows"]) in text
 
+    def test_total_reads_like_a_sentence(self, page):
+        """Пробіли між розрядами ставляться лише в числах: спершу .replace(",", " ") з'їв кому у фразі
+        й вийшло «4 002 рядків виручка ...»."""
+        text = " ".join(md.value for md in tab(page, "Дані").markdown)
+        assert "4 002 рядків**, виручка" in text
+
     def test_knowledge_tab_lists_every_document(self, page):
         knowledge_tab = tab(page, "База знань")
         shown = " ".join([e.label for e in knowledge_tab.expander] + [md.value for md in knowledge_tab.markdown])

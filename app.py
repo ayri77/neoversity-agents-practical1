@@ -9,6 +9,7 @@
 Що показувати, вирішує ui_view.py (chat_items, pending_calls); тут — лише малювання й кнопки.
 """
 
+import re
 import sqlite3
 import uuid
 
@@ -76,9 +77,11 @@ def show_data() -> None:
 
     shown = filter_rows(rows, filters, show_deleted)
     total = summary(shown)
-    # пробіл між розрядами, як у відповідях агента: 5 410 070
-    st.markdown(f"**{total['rows']:,} рядків**, виручка **{total['revenue']:,.0f} грн**".replace(",", " "))
-    st.dataframe(shown, hide_index=True, width="stretch")
+    rows_text = f"{total['rows']:,}".replace(",", " ")  # пробіл між розрядами, як у відповідях агента
+    revenue_text = f"{total['revenue']:,.0f}".replace(",", " ")  # 5 410 070
+    st.markdown(f"**{rows_text} рядків**, виручка **{revenue_text} грн**")
+    # row_id першим: за ним агент видаляє рядки, і його видно в умовах на паузі
+    st.dataframe(shown, hide_index=True, width="stretch", column_order=[*config.TABLES["sales"], "deleted"])
 
 
 def show_knowledge() -> None:
@@ -89,7 +92,8 @@ def show_knowledge() -> None:
     )
     for document in knowledge.load_documents(config.KNOWLEDGE_DIR):
         with st.expander(document["title"]):
-            st.markdown(document["text"])
+            # «## Розділ» документа всередині блоку виглядав би більшим за сторінку: заголовки на два рівні нижче
+            st.markdown(re.sub(r"^(#+) ", r"##\1 ", document["text"], flags=re.MULTILINE))
 
 
 def new_thread_id() -> str:
