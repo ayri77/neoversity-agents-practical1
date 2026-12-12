@@ -1,13 +1,17 @@
 """Що показати на екрані UI — без Streamlit.
 
-Сторінка app.py лише малює. Що саме малювати, вирішують функції цього модуля зі стану графа ReAct,
-тож їх перевіряє звичайний pytest (tests/test_ui_1_view.py), без браузера й без ключа.
+Сторінка app.py лише малює. Що саме малювати, вирішують функції цього модуля: чат і паузу — зі стану графа
+ReAct, таблицю даних — з CSV і оверлею видалень. Тож їх перевіряє звичайний pytest (tests/test_ui_1_view.py,
+tests/test_ui_3_data.py), без браузера й без ключа.
 """
 
+import csv
 import json
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+import config
+import db
 from agent import REJECTED, WRITE_TOOL_NAMES, preview_deletion
 
 
@@ -118,3 +122,44 @@ def pending_calls(snapshot) -> list[dict]:
         items.append({"name": call["name"], "args": call["args"], "preview": preview})
 
     return items
+
+
+# ============================== Дані ==============================
+
+# з CSV усе приходить текстом; без перетворення таблиця сортувала б 900 після 10000, а суму не порахувати
+_NUMBER_TYPES = {"quantity": int, "unit_price": float, "revenue": float}
+
+
+def data_rows() -> list[dict]:
+    """Усі рядки CSV, зокрема видалені, — з тими самими row_id і month, що бачить агент у базі.
+
+    deleted — чи позначив рядок delete_records (оверлей runs/deletions.json). Видалені не ховаємо тут:
+    людина має бачити, що саме позначив агент, а не лише що лишилося. Ховає їх filter_rows.
+    """
+    deleted = db.deleted_row_ids()
+    rows = []
+    with config.SALES_CSV.open(encoding="utf-8", newline="") as f:
+        for row_id, row in enumerate(csv.DictReader(f), start=1):
+            for column, to_number in _NUMBER_TYPES.items():
+                row[column] = to_number(row[column])
+            rows.append({**row, "row_id": row_id, "month": row["date"][:7], "deleted": row_id in deleted})
+    return rows
+
+
+def filter_rows(rows: list[dict], filters: dict[str, list], show_deleted: bool = False) -> list[dict]:
+    """Рядки, що проходять усі фільтри: {колонка: [дозволені значення]}; порожній список — без фільтра.
+
+    Між колонками — І (Київ і ноутбуки), всередині однієї — АБО (Київ або Львів), як у мультивиборі.
+    Видалені рядки за замовчуванням сховані: так дані бачить агент.
+    """
+    active = {column: set(values) for column, values in filters.items() if values}
+    return [
+        row
+        for row in rows
+        if (show_deleted or not row["deleted"]) and all(row[column] in values for column, values in active.items())
+    ]
+
+
+def summary(rows: list[dict]) -> dict:
+    """Підсумок під таблицею: скільки рядків і яка виручка — щоб звірити з відповіддю агента."""
+    return {"rows": len(rows), "revenue": sum(row["revenue"] for row in rows)}

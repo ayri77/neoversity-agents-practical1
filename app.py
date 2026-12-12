@@ -19,7 +19,8 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 # а from-імпорт запам'ятав би справжню функцію ще до підміни
 import agent
 import config
-from ui_view import chat_items, pending_calls
+import knowledge
+from ui_view import chat_items, data_rows, filter_rows, pending_calls, summary
 
 STATUS_ICONS = {"ok": "✅", "error": "❌", None: "⏸️", "rejected": "🚫"}
 
@@ -55,6 +56,42 @@ def show_decision(decision: dict) -> None:
         st.error(f"{asked} — ви підтвердили, але видалення не виконано: {decision['error']}")
 
 
+# колонки, за якими людина фільтрує таблицю, і їхні підписи
+DATA_FILTERS = {"month": "Місяць", "region": "Регіон", "category": "Категорія", "channel": "Канал"}
+
+
+def show_data() -> None:
+    """Вкладка «Дані»: таблиця sales з фільтрами й підсумком — щоб звірити число з відповіді агента."""
+    rows = data_rows()
+    st.caption(
+        "Ті самі рядки, що бачить агент. Видалені агентом рядки сховані — увімкніть «Показати видалені», "
+        "щоб побачити, що саме позначено."
+    )
+    columns = st.columns(len(DATA_FILTERS))
+    filters = {
+        column: box.multiselect(label, sorted({row[column] for row in rows}), key=f"filter_{column}")
+        for box, (column, label) in zip(columns, DATA_FILTERS.items())
+    }
+    show_deleted = st.checkbox("Показати видалені", key="show_deleted")
+
+    shown = filter_rows(rows, filters, show_deleted)
+    total = summary(shown)
+    # пробіл між розрядами, як у відповідях агента: 5 410 070
+    st.markdown(f"**{total['rows']:,} рядків**, виручка **{total['revenue']:,.0f} грн**".replace(",", " "))
+    st.dataframe(shown, hide_index=True, width="stretch")
+
+
+def show_knowledge() -> None:
+    """Вкладка «База знань»: документи, які агент знаходить через search_knowledge."""
+    st.caption(
+        "Інструкції, які агент шукає сам, коли вирішить, що вони потрібні: як перевіряти якість даних, "
+        "пояснювати аномалії, будувати прогноз і що можна видаляти. Чисел про продажі тут немає."
+    )
+    for document in knowledge.load_documents(config.KNOWLEDGE_DIR):
+        with st.expander(document["title"]):
+            st.markdown(document["text"])
+
+
 def new_thread_id() -> str:
     """Розмова на сторінці — окремий потік у чекпойнтері; префікс ui- відрізняє їх від потоків CLI."""
     return f"ui-{uuid.uuid4().hex[:8]}"
@@ -79,73 +116,83 @@ graph = get_graph()
 thread_config = {"configurable": {"thread_id": st.session_state["thread_id"]}}
 snapshot = graph.get_state(thread_config)  # стан потоку з чекпойнтера: messages, next (пауза)
 
-# ============================== Чат ==============================
+# вкладки — лише вигляд: весь скрипт усе одно виконується згори донизу, кожна вкладка малює своє
+chat_tab, data_tab, knowledge_tab = st.tabs(["💬 Чат", "📋 Дані", "📚 База знань"])
 
-for item in chat_items(snapshot.values.get("messages", [])):
-    if item["role"] == "user":
-        with st.chat_message("user"):
-            st.markdown(item["text"])
-    else:
-        with st.chat_message("assistant"):
-            # рішення людини — першими: за часом запит на видалення й відповідь людини були до відповіді агента
-            for decision in item["decisions"]:
-                show_decision(decision)
-            if item["text"]:
+with chat_tab:
+    # ============================== Чат ==============================
+
+    for item in chat_items(snapshot.values.get("messages", [])):
+        if item["role"] == "user":
+            with st.chat_message("user"):
                 st.markdown(item["text"])
-            elif any(tool["status"] is None for tool in item["tools"]):
-                st.markdown("⏸️ Чекаю на ваше рішення щодо видалення — воно нижче.")
-            if item["tools"]:
-                with st.expander(f"Інструменти ({len(item['tools'])})"):
-                    for call in item["tools"]:
-                        st.markdown(f"{STATUS_ICONS[call['status']]} {call['name']}")
-                        st.json(call["args"], expanded=False)
-
-# ============================== Пауза перед видаленням ==============================
-
-pending = pending_calls(snapshot)
-
-if pending:
-    st.warning("🗑️ Агент хоче змінити дані. Перевірте, що буде видалено, і підтвердіть або відхиліть.")
-
-    for call in pending:
-        st.markdown(f"`{call['name']}`")
-        st.json(call["args"])
-
-        preview = call["preview"]
-        if preview is None:
-            continue
-        if "error" in preview:
-            st.error(f"Умова з помилкою: {preview['error']}")
         else:
-            st.markdown(f"Буде позначено: **{preview['rows']} рядків**, виручка **{preview['revenue']:,.0f} грн**")
+            with st.chat_message("assistant"):
+                # рішення людини — першими: за часом запит на видалення й відповідь людини були до відповіді агента
+                for decision in item["decisions"]:
+                    show_decision(decision)
+                if item["text"]:
+                    st.markdown(item["text"])
+                elif any(tool["status"] is None for tool in item["tools"]):
+                    st.markdown("⏸️ Чекаю на ваше рішення щодо видалення — воно нижче.")
+                if item["tools"]:
+                    with st.expander(f"Інструменти ({len(item['tools'])})"):
+                        for call in item["tools"]:
+                            st.markdown(f"{STATUS_ICONS[call['status']]} {call['name']}")
+                            st.json(call["args"], expanded=False)
 
-    left, right = st.columns(2)
-    decision = None
-    if left.button("Підтвердити", key="approve", type="primary"):
-        decision = True
-    if right.button("Відхилити", key="reject"):
-        decision = False
+    # ============================== Пауза перед видаленням ==============================
 
-    if decision is not None:
-        try:
-            agent.resume(graph, thread_config, approved=decision)
-        except Exception as e:  # noqa: BLE001
-            st.error(f"Агент не відповів: {e}")
-        else:
-            st.rerun()
+    pending = pending_calls(snapshot)
 
-# ============================== Питання ==============================
+    if pending:
+        st.warning("🗑️ Агент хоче змінити дані. Перевірте, що буде видалено, і підтвердіть або відхиліть.")
 
-# поки граф на паузі, нове питання не приймаємо: на виклик delete_records ще немає відповіді,
-# і нове HumanMessage після нього зламало б історію
-question = st.chat_input("Питання про продажі", disabled=bool(pending))
-if question:
-    with st.spinner("Агент працює…"):
-        try:
-            agent.run_agent(graph, question, thread_config)
-        # будь-яка помилка: мережа, ключ, тайм-аут OpenAI — сторінка не падає, людина бачить причину
-        except Exception as e:  # noqa: BLE001
-            st.error(f"Агент не відповів: {e}")
-        else:
-            # перемалювати сторінку з новим станом потоку: відповідь або пауза
-            st.rerun()
+        for call in pending:
+            st.markdown(f"`{call['name']}`")
+            st.json(call["args"])
+
+            preview = call["preview"]
+            if preview is None:
+                continue
+            if "error" in preview:
+                st.error(f"Умова з помилкою: {preview['error']}")
+            else:
+                st.markdown(f"Буде позначено: **{preview['rows']} рядків**, виручка **{preview['revenue']:,.0f} грн**")
+
+        left, right = st.columns(2)
+        decision = None
+        if left.button("Підтвердити", key="approve", type="primary"):
+            decision = True
+        if right.button("Відхилити", key="reject"):
+            decision = False
+
+        if decision is not None:
+            try:
+                agent.resume(graph, thread_config, approved=decision)
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Агент не відповів: {e}")
+            else:
+                st.rerun()
+
+    # ============================== Питання ==============================
+
+    # поки граф на паузі, нове питання не приймаємо: на виклик delete_records ще немає відповіді,
+    # і нове HumanMessage після нього зламало б історію
+    question = st.chat_input("Питання про продажі", disabled=bool(pending))
+    if question:
+        with st.spinner("Агент працює…"):
+            try:
+                agent.run_agent(graph, question, thread_config)
+            # будь-яка помилка: мережа, ключ, тайм-аут OpenAI — сторінка не падає, людина бачить причину
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Агент не відповів: {e}")
+            else:
+                # перемалювати сторінку з новим станом потоку: відповідь або пауза
+                st.rerun()
+
+with data_tab:
+    show_data()
+
+with knowledge_tab:
+    show_knowledge()
