@@ -403,6 +403,41 @@ class TestReplannerLimits:
         replanner(state(plan=["крок 1", "крок 2"], past_steps=[done("крок 1", "a")]), replanner_llm=llm)
         assert llm.calls == 1
 
+    def test_last_step_below_limits_can_still_be_replanned(self):
+        """Останній крок не вдався, ліміти не вичерпано — replanner питає модель і може додати крок.
+        Прогін t1: останнім був прогноз, і саме його треба було перепланувати з правильним result_id."""
+        llm = FakeModel(decision("replan", ["linear_forecast з result_id r_1234abcd"]))
+        result = replanner(
+            state(plan=["Прогноз"], past_steps=[done("Прогноз", "потрібен result_id")]), replanner_llm=llm
+        )
+        assert llm.calls == 1
+        assert result.goto == "executor"
+        assert result.update["plan"] == ["linear_forecast з result_id r_1234abcd"]
+
+    def test_step_limit_on_the_last_step_is_not_a_stop(self, monkeypatch):
+        """Прогін t2: восьмий крок був останнім у плані й збігся з MAX_EXECUTED_STEPS = 8, а прогін
+        записав stopped = step_limit. План виконано повністю — це не зупинка запобіжником."""
+        monkeypatch.setattr(config, "MAX_EXECUTED_STEPS", 2)
+        llm = FakeModel()  # кроків більше не буде — питати модель нема про що
+        result = replanner(
+            state(plan=["крок 2"], past_steps=[done("крок 1", "a"), done("крок 2", "b")]), replanner_llm=llm
+        )
+
+        assert result.goto == "responder"
+        assert result.update.get("stop_reason") is None
+        assert result.update["plan"] == []
+        assert llm.calls == 0
+
+    def test_time_limit_on_the_last_step_is_not_a_stop(self, monkeypatch):
+        monkeypatch.setattr(config, "MAX_TOTAL_S", 100)
+        llm = FakeModel()
+        steps = [done("крок 1", "a", duration_s=60), done("крок 2", "b", duration_s=50)]
+        result = replanner(state(plan=["крок 2"], past_steps=steps), replanner_llm=llm)
+
+        assert result.goto == "responder"
+        assert result.update.get("stop_reason") is None
+        assert llm.calls == 0
+
 
 # ============================== responder ==============================
 
@@ -477,6 +512,20 @@ def test_graph_step_limit(monkeypatch):
     assert [s["step"] for s in result["past_steps"]] == ["крок 1"]
     assert result["stop_reason"] == "step_limit"
     assert result["response"] == FINAL
+
+
+def test_graph_plan_fits_the_limit_exactly(monkeypatch):
+    """План з двох кроків при межі у два кроки: виконано все, зупинки немає, responder каже «штатно»."""
+    monkeypatch.setattr(config, "MAX_EXECUTED_STEPS", 2)
+    plan = Plan(goal="Мета", steps=["крок 1", "крок 2"])
+    executor_graph, _ = fake_executor(answer("відповідь 1"), answer("відповідь 2"))
+    responder_llm = FakeModel(answer(FINAL))
+    graph = build_graph(FakeModel(plan), executor_graph, FakeModel(decision("continue")), responder_llm)
+    result = graph.invoke(state())
+
+    assert [s["step"] for s in result["past_steps"]] == ["крок 1", "крок 2"]
+    assert result["stop_reason"] is None
+    assert RUN_STOP_REASONS["step_limit"] not in text(responder_llm.requests[0])
 
 
 def test_graph_empty_plan():

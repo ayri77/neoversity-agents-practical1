@@ -138,9 +138,16 @@ def executor(state: PlanExecuteState, executor_graph: Runnable) -> dict:
 
 def replanner(state: PlanExecuteState, replanner_llm: Runnable) -> Command[Literal["executor", "responder"]]:
 
-    if sum(ps["duration_s"] for ps in state["past_steps"]) >= config.MAX_TOTAL_S:
+    time_is_up = sum(ps["duration_s"] for ps in state["past_steps"]) >= config.MAX_TOTAL_S
+    steps_are_up = len(state["past_steps"]) >= config.MAX_EXECUTED_STEPS
+
+    # ліміт на останньому кроці плану — не зупинка: план виконано повністю (прогін t2 записав step_limit)
+    if (time_is_up or steps_are_up) and not state["plan"][1:]:
+        return Command(update={"plan": []}, goto="responder")
+
+    if time_is_up:
         return Command(update={"stop_reason": "time_limit", "plan": state["plan"][1:]}, goto="responder")
-    if len(state["past_steps"]) >= config.MAX_EXECUTED_STEPS:
+    if steps_are_up:
         return Command(update={"stop_reason": "step_limit", "plan": state["plan"][1:]}, goto="responder")
 
     goal = state["goal"]
