@@ -20,4 +20,6 @@ def runs_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CHROMA_PATH", tmp_path / "chroma_db")
     # стан прогонів P&E — теж: тест не допише потоки в справжній runs/checkpoints.sqlite
     monkeypatch.setattr(config, "CHECKPOINT_PATH", tmp_path / "checkpoints.sqlite")
+    # і стан ReAct-агента з паузами перед видаленням
+    monkeypatch.setattr(config, "AGENT_CHECKPOINT_PATH", tmp_path / "agent_checkpoints.sqlite")
     return tmp_path

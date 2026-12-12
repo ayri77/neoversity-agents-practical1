@@ -78,6 +78,9 @@ HISTORY_TURNS = 3  # скільки попередніх питань цього
 
 # стан прогонів P&E (SqliteSaver): thread_id → кроки, план, відповідь; переживає перезапуск
 CHECKPOINT_PATH = RUNS_DIR / "checkpoints.sqlite"
+# стан ReAct-агента з видаленням (HITL): пауза перед write_tools чекає рішення людини тут.
+# Окремий файл: thread_id не перетинаються з P&E, де в потоці лежить стан іншого графа
+AGENT_CHECKPOINT_PATH = RUNS_DIR / "agent_checkpoints.sqlite"
 
 # --- База знань (RAG) -------------------------------------------------------------------------------
 
