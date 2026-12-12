@@ -170,6 +170,11 @@ class TestReject:
         У відмові має бути сказано, що вирішив саме той, з ким вона розмовляє."""
         assert "користувач" in REJECTED.lower()
 
+    def test_rejection_is_final(self):
+        """Прогін 12.12: на «відхилив користувач» модель відповіла «потрібне підтвердження, підтвердьте дію».
+        Відмова — уже рішення: у тексті має бути, що підтвердження більше не просять."""
+        assert "не проси" in REJECTED.lower()
+
     def test_reject_answers_every_call_of_the_message(self):
         """На кожен tool_call має бути ToolMessage з тим самим id — інакше OpenAI відхилить наступний запит."""
         both = AIMessage(

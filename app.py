@@ -39,6 +39,22 @@ def get_graph():
     return agent.prepare_agent(SqliteSaver(conn), allow_writes=True)
 
 
+def show_decision(decision: dict) -> None:
+    """Що людина вирішила на паузі — кольоровим блоком у повідомленні агента.
+
+    Блок паузи з кнопками після рішення зникає; без цього в чаті лишилася б лише відповідь моделі,
+    і з неї не видно, що людину питали і що вона відповіла.
+    """
+    where = decision["args"].get("where_clause", "")
+    asked = f"🗑️ Агент просив видалити рядки за умовою `{where}`"
+    if decision["status"] == "rejected":
+        st.info(f"{asked} — ви **відхилили**. Дані не змінено.")
+    elif decision["status"] == "ok":
+        st.success(f"{asked} — ви **підтвердили**. Позначено як видалені: **{decision['deleted']} рядків**.")
+    else:
+        st.error(f"{asked} — ви підтвердили, але видалення не виконано: {decision['error']}")
+
+
 def new_thread_id() -> str:
     """Розмова на сторінці — окремий потік у чекпойнтері; префікс ui- відрізняє їх від потоків CLI."""
     return f"ui-{uuid.uuid4().hex[:8]}"
@@ -71,7 +87,13 @@ for item in chat_items(snapshot.values.get("messages", [])):
             st.markdown(item["text"])
     else:
         with st.chat_message("assistant"):
-            st.markdown(item["text"])
+            # рішення людини — першими: за часом запит на видалення й відповідь людини були до відповіді агента
+            for decision in item["decisions"]:
+                show_decision(decision)
+            if item["text"]:
+                st.markdown(item["text"])
+            elif any(tool["status"] is None for tool in item["tools"]):
+                st.markdown("⏸️ Чекаю на ваше рішення щодо видалення — воно нижче.")
             if item["tools"]:
                 with st.expander(f"Інструменти ({len(item['tools'])})"):
                     for call in item["tools"]:

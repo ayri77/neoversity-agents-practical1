@@ -12,7 +12,14 @@ Streamlit-сторінка (app.py) лише малює. Що саме малю�
     - tools — усі виклики інструментів цього ходу по порядку; status — "ok" або "error" з конверта
       ToolMessage з тим самим tool_call_id; None, якщо результату ще немає (виклик чекає підтвердження);
       "rejected" — якщо людина відхилила виклик (у конверті помилка рівно agent.REJECTED). Відмова — рішення
-      людини, а не збій інструмента, і в чаті має читатися саме так.
+      людини, а не збій інструмента, і в чаті має читатися саме так;
+    - decisions — рішення людини в цьому ході: по елементу на кожен виклик інструмента, що змінює дані
+      (agent.WRITE_TOOL_NAMES), на який уже є результат: {"name", "args", "status", "deleted", "error"}:
+      - status "rejected" — людина відхилила; "ok" — підтвердила й виконано; "error" — підтвердила, але
+        інструмент повернув помилку;
+      - deleted — data["deleted"] з конверта при "ok", інакше None; error — текст помилки при "error", інакше None.
+      Виклик на паузі (результату ще немає) сюди не потрапляє: його показує pending_calls.
+      Після рішення блок паузи зникає, тож лише так у чаті видно, що людину питали і що вона відповіла.
   Ходи не змішуються: друге питання в тому самому потоці має лише свої інструменти.
 - pending_calls(snapshot) → list[dict] — що людина підтверджує на паузі. snapshot — graph.get_state(config).
   - snapshot.next != ("write_tools",) → [];
@@ -119,7 +126,7 @@ class TestChatItems:
         items = chat_items(messages(graph))
         assert [i["role"] for i in items] == ["user", "assistant", "user", "assistant"]
         assert items[2]["text"] == "Дякую!"
-        assert items[3] == {"role": "assistant", "text": "Будь ласка.", "tools": []}
+        assert items[3] == {"role": "assistant", "text": "Будь ласка.", "tools": [], "decisions": []}
 
     def test_guard_stop_is_shown_as_the_answer(self):
         """Повтор того самого виклику — guard зупиняє прогін; людина має побачити чому, а не порожнечу."""
@@ -203,6 +210,75 @@ class TestChatItems:
         assistant = chat_items(messages(graph))[1]
         assert assistant["tools"][-1]["status"] == "ok"
         assert assistant["text"] == "Видалено."
+
+
+# ============================== Рішення людини в чаті ==============================
+
+
+class TestDecisions:
+    def test_no_decisions_without_writes(self):
+        graph = new_graph(FakeModel(count_query("c1"), answer("4002 рядки.")))
+        run_agent(graph, COUNT_QUESTION, thread())
+
+        assert chat_items(messages(graph))[1]["decisions"] == []
+
+    def test_paused_call_is_not_a_decision_yet(self):
+        graph = paused(count_query("c1", TEST_CONDITION), delete_call())
+
+        assert chat_items(messages(graph))[1]["decisions"] == []
+
+    def test_rejection_is_a_decision(self):
+        graph = paused(delete_call(), answer("Добре, нічого не видаляю."))
+        resume(graph, thread(), approved=False)
+
+        assert chat_items(messages(graph))[1]["decisions"] == [
+            {
+                "name": "delete_records",
+                "args": {"table": "sales", "where_clause": TEST_CONDITION},
+                "status": "rejected",
+                "deleted": None,
+                "error": None,
+            }
+        ]
+
+    def test_approval_shows_how_many_rows_were_marked(self):
+        graph = paused(delete_call(), answer("Видалено."))
+        resume(graph, thread(), approved=True)
+
+        (decision,) = chat_items(messages(graph))[1]["decisions"]
+        assert decision["status"] == "ok"
+        assert decision["deleted"] == TEST_ORDERS
+        assert decision["error"] is None
+
+    def test_approved_but_failed_delete_shows_the_error(self):
+        """Людина підтвердила, але умова з помилкою: дані не змінено, і людина має це побачити."""
+        graph = paused(delete_call(where_clause="category = 'Ноутбуки'"), answer("Не вийшло."))
+        resume(graph, thread(), approved=True)
+
+        (decision,) = chat_items(messages(graph))[1]["decisions"]
+        assert decision["status"] == "error"
+        assert decision["deleted"] is None
+        assert "Ноутбуки" in decision["error"]
+
+    def test_only_write_calls_are_decisions(self):
+        """Відмова відповідає на всі виклики паузи, але рішенням людини є лише видалення."""
+        both = AIMessage(
+            content="",
+            tool_calls=[count_query("c1", TEST_CONDITION).tool_calls[0], delete_call().tool_calls[0]],
+        )
+        graph = paused(both, answer("Добре."))
+        resume(graph, thread(), approved=False)
+
+        assert [d["name"] for d in chat_items(messages(graph))[1]["decisions"]] == ["delete_records"]
+
+    def test_decisions_stay_in_their_turn(self):
+        graph = paused(delete_call(), answer("Добре, нічого не видаляю."), answer("Будь ласка."))
+        resume(graph, thread(), approved=False)
+        run_agent(graph, "Дякую!", thread())
+
+        items = chat_items(messages(graph))
+        assert len(items[1]["decisions"]) == 1
+        assert items[3]["decisions"] == []
 
 
 # ============================== pending_calls ==============================

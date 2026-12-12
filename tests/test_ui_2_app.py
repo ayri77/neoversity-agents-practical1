@@ -14,6 +14,9 @@ AppTest запускає app.py в пам'яті, без браузера: «в�
 - пауза (pending_calls не порожній): st.warning; для delete_records — текст з "<rows> рядків";
   кнопки з key="approve" і key="reject" викликають agent.resume(...); поле питання вимкнене (disabled);
 - відхилений виклик (status "rejected") позначений у повідомленні assistant значком 🚫;
+- рішення людини (decisions з chat_items) — у тому самому повідомленні assistant, будь-яким st.* з текстом
+  (markdown, info, success, error, warning): при відмові — слово «відхил…», при підтвердженні — «підтвердж…»
+  і скільки рядків позначено;
 - кнопка key="new_chat" (у st.sidebar) — новий thread_id, порожній чат;
 - помилка агента (мережа, ключ) — st.error, а не падіння сторінки.
 """
@@ -61,6 +64,17 @@ def ask(at: AppTest, question: str) -> AppTest:
 def messages(at: AppTest) -> list[tuple[str, list[str]]]:
     """Чат як (роль, усі markdown-тексти всередині повідомлення, разом з expander)."""
     return [(m.name, [md.value for md in m.markdown]) for m in at.chat_message]
+
+
+def bubble_text(at: AppTest, index: int) -> str:
+    """Увесь текст одного повідомлення чату: markdown і кольорові блоки (info, success, warning, error)."""
+    bubble = at.chat_message[index]
+    parts = [
+        element.value
+        for kind in ("markdown", "info", "success", "warning", "error")
+        for element in getattr(bubble, kind)
+    ]
+    return "\n".join(parts)
 
 
 def page_text(at: AppTest) -> str:
@@ -207,6 +221,25 @@ class TestDecision:
         at.run()
 
         assert any("🚫" in text for text in messages(at)[-1][1])
+
+    def test_rejection_is_told_in_the_answer_bubble(self, paused_app):
+        """Блок паузи після рішення зникає — у чаті має лишитися, що людину питали і що вона відхилила."""
+        at = paused_app.button(key="reject").click().run()
+
+        assert "відхил" in bubble_text(at, -1).lower()
+
+    def test_approval_is_told_with_the_row_count(self, paused_app):
+        at = paused_app.button(key="approve").click().run()
+
+        text = bubble_text(at, -1).lower()
+        assert "підтверд" in text
+        assert "20" in text
+
+    def test_decision_is_still_told_after_a_reload(self, paused_app):
+        at = paused_app.button(key="reject").click().run()
+        at.run()
+
+        assert "відхил" in bubble_text(at, -1).lower()
 
     def test_buttons_disappear_after_the_decision(self, paused_app):
         at = paused_app.button(key="approve").click().run()
