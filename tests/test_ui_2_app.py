@@ -13,6 +13,7 @@ AppTest запускає app.py в пам'яті, без браузера: «в�
 - питання — st.chat_input; після прогону агента сторінка перемальовується й показує відповідь;
 - пауза (pending_calls не порожній): st.warning; для delete_records — текст з "<rows> рядків";
   кнопки з key="approve" і key="reject" викликають agent.resume(...); поле питання вимкнене (disabled);
+- відхилений виклик (status "rejected") позначений у повідомленні assistant значком 🚫;
 - кнопка key="new_chat" (у st.sidebar) — новий thread_id, порожній чат;
 - помилка агента (мережа, ключ) — st.error, а не падіння сторінки.
 """
@@ -193,6 +194,19 @@ class TestDecision:
         assert not at.exception
         assert db.deleted_row_ids() == set()
         assert "Готово." in messages(at)[-1][1]
+
+    def test_rejection_is_marked_in_the_chat(self, paused_app):
+        """Що видалення відхилила людина, видно на сторінці, а не лише зі слів моделі."""
+        at = paused_app.button(key="reject").click().run()
+
+        assert any("🚫" in text for text in messages(at)[-1][1])
+
+    def test_rejection_mark_survives_a_page_reload(self, paused_app):
+        """Позначка береться зі стану потоку, а не з кліку: після нового прогону сторінки вона на місці."""
+        at = paused_app.button(key="reject").click().run()
+        at.run()
+
+        assert any("🚫" in text for text in messages(at)[-1][1])
 
     def test_buttons_disappear_after_the_decision(self, paused_app):
         at = paused_app.button(key="approve").click().run()

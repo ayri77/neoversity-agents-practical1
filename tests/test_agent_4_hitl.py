@@ -34,7 +34,7 @@ from tool_helpers import FACTS, ok
 
 import config
 import db
-from agent import WRITE_TOOLS, build_graph, preview_deletion, resume, run_agent
+from agent import REJECTED, WRITE_TOOLS, build_graph, preview_deletion, resume, run_agent
 from tools import delete_records
 
 QUESTION = "Видали тестові замовлення"
@@ -164,6 +164,11 @@ class TestReject:
         envelope = json.loads(observation.content)
         assert envelope["status"] == "error"
         assert "відхил" in envelope["error"].lower()
+
+    def test_rejection_says_who_decided(self):
+        """«Відхилено людиною» модель прочитала як «кимось іншим» і відправила користувача до адміністратора.
+        У відмові має бути сказано, що вирішив саме той, з ким вона розмовляє."""
+        assert "користувач" in REJECTED.lower()
 
     def test_reject_answers_every_call_of_the_message(self):
         """На кожен tool_call має бути ToolMessage з тим самим id — інакше OpenAI відхилить наступний запит."""

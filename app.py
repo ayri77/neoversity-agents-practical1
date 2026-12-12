@@ -21,7 +21,7 @@ import agent
 import config
 from ui_view import chat_items, pending_calls
 
-STATUS_ICONS = {"ok": "✅", "error": "❌", None: "⏸️"}
+STATUS_ICONS = {"ok": "✅", "error": "❌", None: "⏸️", "rejected": "🚫"}
 
 # ============================== Каркас ==============================
 

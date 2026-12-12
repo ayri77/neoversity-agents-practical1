@@ -10,7 +10,9 @@ Streamlit-сторінка (app.py) лише малює. Що саме малю�
     - text — content останньої відповіді моделі без викликів інструментів у цьому ході; повідомлення guard
       про зупинку теж таке. Якщо такої ще немає (граф на паузі) — "";
     - tools — усі виклики інструментів цього ходу по порядку; status — "ok" або "error" з конверта
-      ToolMessage з тим самим tool_call_id; None, якщо результату ще немає (виклик чекає підтвердження).
+      ToolMessage з тим самим tool_call_id; None, якщо результату ще немає (виклик чекає підтвердження);
+      "rejected" — якщо людина відхилила виклик (у конверті помилка рівно agent.REJECTED). Відмова — рішення
+      людини, а не збій інструмента, і в чаті має читатися саме так.
   Ходи не змішуються: друге питання в тому самому потоці має лише свої інструменти.
 - pending_calls(snapshot) → list[dict] — що людина підтверджує на паузі. snapshot — graph.get_state(config).
   - snapshot.next != ("write_tools",) → [];
@@ -20,12 +22,14 @@ Streamlit-сторінка (app.py) лише малює. Що саме малю�
 Граф — справжній build_graph з FakeModel і InMemorySaver, тож повідомлення такі самі, як у живому прогоні.
 """
 
+import json
+
 from fakes import FakeModel, answer, count_query, tool_call
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from tool_helpers import FACTS
 
-from agent import build_graph, preview_deletion, resume, run_agent
+from agent import REJECTED, build_graph, preview_deletion, resume, run_agent
 from safety import STOP_REASONS
 from ui_view import chat_items, pending_calls
 
@@ -131,13 +135,55 @@ class TestChatItems:
         assert assistant["text"] == ""
         assert [(t["name"], t["status"]) for t in assistant["tools"]] == [("run_query", "ok"), ("delete_records", None)]
 
-    def test_rejected_delete_has_error_status(self):
+    def test_rejected_delete_has_rejected_status(self):
+        """Відмову людини видно з самого стану потоку, тож вона на екрані й після перезавантаження сторінки."""
         graph = paused(delete_call(), answer("Добре, нічого не видаляю."))
         resume(graph, thread(), approved=False)
 
         assistant = chat_items(messages(graph))[1]
-        assert assistant["tools"][-1]["status"] == "error"
+        assert assistant["tools"][-1]["status"] == "rejected"
         assert assistant["text"] == "Добре, нічого не видаляю."
+
+    def test_every_call_of_a_rejected_reply_is_rejected(self):
+        """resume(approved=False) відповідає відмовою на кожен виклик паузи — і всі вони «відхилені»."""
+        both = AIMessage(
+            content="",
+            tool_calls=[count_query("c1", TEST_CONDITION).tool_calls[0], delete_call().tool_calls[0]],
+        )
+        graph = paused(both, answer("Добре."))
+        resume(graph, thread(), approved=False)
+
+        assert [t["status"] for t in chat_items(messages(graph))[1]["tools"]] == ["rejected", "rejected"]
+
+    def test_other_errors_are_not_a_rejection(self):
+        """Помилка інструмента, навіть зі словом «відхилено», — це error: відмова лише від людини."""
+        history = [
+            HumanMessage(COUNT_QUESTION),
+            count_query("c1"),
+            ToolMessage(
+                '{"status": "error", "error": "Запит відхилено: невідома колонка"}',
+                tool_call_id="c1",
+                name="run_query",
+            ),
+            answer("Не вийшло."),
+        ]
+
+        assert chat_items(history)[1]["tools"][0]["status"] == "error"
+
+    def test_rejection_text_is_the_one_from_agent(self):
+        """Відмову впізнаємо за тим самим текстом, який пише resume — не за копією."""
+        history = [
+            HumanMessage(DELETE_QUESTION),
+            delete_call(),
+            ToolMessage(
+                json.dumps({"status": "error", "error": REJECTED}, ensure_ascii=False),
+                tool_call_id="d1",
+                name="delete_records",
+            ),
+            answer("Добре."),
+        ]
+
+        assert chat_items(history)[1]["tools"][0]["status"] == "rejected"
 
     def test_tool_result_that_is_not_an_envelope_is_an_error(self):
         """Виняток усередині інструмента ToolNode повертає текстом, не конвертом: це теж помилка, а не збій UI."""

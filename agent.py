@@ -30,7 +30,7 @@ from trajectory import save_trajectory
 LLM_TOOLS = [run_query, describe_stats, detect_anomalies, linear_forecast, search_knowledge]
 WRITE_TOOLS = [delete_records]
 WRITE_TOOL_NAMES = {t.name for t in WRITE_TOOLS}
-REJECTED = "Видалення відхилено людиною: дані не змінено. Не повторюй цей виклик."
+REJECTED = "Видалення відхилив користувач, з яким ти розмовляєш: дані не змінено. Не повторюй цей виклик."
 
 # ============================== Стан графа ==============================
 

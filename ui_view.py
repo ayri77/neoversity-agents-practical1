@@ -8,19 +8,27 @@ import json
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from agent import preview_deletion
+from agent import REJECTED, preview_deletion
 
 
 def _status(message: ToolMessage) -> str:
-    """Статус з конверта {status, data/error}; усе, що не є конвертом, — помилка.
+    """Статус з конверта {status, data/error}: "ok", "error" або "rejected"; усе, що не є конвертом, — "error".
+
+    "rejected" — відмова користувача на паузі HITL: resume кладе в конверт помилку рівно agent.REJECTED.
+    Для моделі це звичайна помилка, але на екрані це рішення людини, а не збій інструмента. Порівнюємо
+    з тим самим REJECTED, а не з копією тексту, і строго: «Запит відхилено: ...» від інструмента — це "error".
 
     Наші інструменти повертають помилку конвертом, але виняток усередині інструмента ToolNode перетворює
     на звичайний текст ("Error: ..."), не JSON. Атрибут message.status тут не годиться: це статус виконання
     ("success", навіть коли в конверті "error").
     """
     try:
-        return json.loads(message.content)["status"]
-    except (json.JSONDecodeError, KeyError, TypeError):
+        envelope = json.loads(message.content)
+        if envelope.get("error") == REJECTED:
+            return "rejected"
+        return envelope["status"]
+    # AttributeError — JSON, але не словник (список, число): у нього немає .get
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
         return "error"
 
 
