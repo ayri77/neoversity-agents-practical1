@@ -60,6 +60,17 @@ AGENT_TIMEOUT_S = 120  # скільки секунд може тривати в�
 # траєкторія останнього прогону — здається разом із рішенням
 TRAJECTORY_PATH = ROOT / "trajectory.json"
 
+# --- Plan-and-Execute ------------------------------------------------------------------------------
+
+# кожен крок плану виконує ReAct-агент зі своїми MAX_STEPS і AGENT_TIMEOUT_S; ці межі — на весь прогін
+MAX_EXECUTED_STEPS = 8  # 1 + 8 × 2 + 1 = 18 переходів графа, нижче recursion_limit LangGraph (25)
+MAX_REPLANS = 2  # скільки разів replanner може змінити план; далі — лише continue або finish
+MAX_TOTAL_S = 600  # сума часу виконавця на всіх кроках; planner і replanner сюди не входять
+HISTORY_TURNS = 3  # скільки попередніх питань цього thread бачить planner
+
+# стан прогонів P&E (SqliteSaver): thread_id → кроки, план, відповідь; переживає перезапуск
+CHECKPOINT_PATH = RUNS_DIR / "checkpoints.sqlite"
+
 # --- База знань (RAG) -------------------------------------------------------------------------------
 
 KNOWLEDGE_DIR = DATA_DIR / "knowledge"  # документи *.md: перший рядок "# Заголовок", далі текст

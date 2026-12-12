@@ -18,4 +18,6 @@ def runs_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TRAJECTORY_PATH", tmp_path / "trajectory.json")
     # індекс бази знань — теж у тимчасовій теці: тест не зіпсує справжній chroma_db
     monkeypatch.setattr(config, "CHROMA_PATH", tmp_path / "chroma_db")
+    # стан прогонів P&E — теж: тест не допише потоки в справжній runs/checkpoints.sqlite
+    monkeypatch.setattr(config, "CHECKPOINT_PATH", tmp_path / "checkpoints.sqlite")
     return tmp_path
