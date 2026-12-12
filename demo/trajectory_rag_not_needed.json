@@ -1,0 +1,55 @@
+{
+  "question": "Скільки рядків у таблиці sales?",
+  "stop_reason": null,
+  "steps": 2,
+  "trajectory": [
+    {
+      "step": 1,
+      "type": "user",
+      "content": "Скільки рядків у таблиці sales?"
+    },
+    {
+      "step": 2,
+      "type": "model",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_SLhoTz0gXWR7YekJFlhuKl8c",
+          "tool": "run_query",
+          "args": {
+            "table": "sales",
+            "aggregation": "COUNT(*)"
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "type": "tool",
+      "call_id": "call_SLhoTz0gXWR7YekJFlhuKl8c",
+      "tool": "run_query",
+      "status": "ok",
+      "output": {
+        "status": "ok",
+        "data": {
+          "result_id": "r_2351dc3a",
+          "row_count": 1,
+          "columns": [
+            "value"
+          ],
+          "rows": [
+            {
+              "value": 4002
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "step": 4,
+      "type": "final",
+      "content": "У таблиці sales — 4002 рядки. Метод: агрегація COUNT(*)."
+    }
+  ]
+}
