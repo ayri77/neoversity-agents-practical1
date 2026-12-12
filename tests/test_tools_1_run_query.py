@@ -165,6 +165,79 @@ class TestMonthFilter:
             DeleteRecordsInput(table="sales", where_clause="month = '2025-06-14'")
 
 
+class TestColumnValues:
+    """region, category, channel — довідники: порівнювати можна лише з тими значеннями, що є в даних.
+
+    Порівняння тексту в SQLite точне, тож category = 'Ноутбуки' (з великої) не збігається ні з чим і
+    мовчки змінює результат. Прогін P&E t2 так і залишив помилки в ціні в «очищених» даних.
+    _check_where перевіряє літерали після =, !=, <>, IN (...), NOT IN (...) для колонок з
+    config.COLUMN_VALUES і в помилці перелічує допустимі значення. LIKE — шаблон, його не перевіряємо.
+    """
+
+    def test_config_matches_the_data(self):
+        """Список у config — рівно ті значення, що є в таблиці: ні зайвих, ні пропущених."""
+        for column, values in config.COLUMN_VALUES.items():
+            data = ok(run_query, table="sales", columns=[column], aggregation="COUNT(*)")
+            assert sorted(row[column] for row in data["rows"]) == sorted(values), column
+
+    @pytest.mark.parametrize(
+        "where_clause",
+        [
+            "category = 'Ноутбуки'",  # регістр
+            "category != 'Ноутбуки'",
+            "CATEGORY <> 'ноутбук'",  # однина; регістр назви колонки не має значення
+            "region = 'Kyiv'",
+            "channel = 'Online'",
+            "category IN ('ноутбуки', 'Смартфони')",  # одне значення зі списку чуже
+            "category NOT IN ('Ноутбуки')",
+            # умова очищення з прогону t2
+            "customer != 'TEST' AND ((category = 'Ноутбуки' AND unit_price < 100000) OR (category != 'Ноутбуки'))",
+        ],
+    )
+    def test_rejects_unknown_value(self, where_clause):
+        with pytest.raises(ValidationError):
+            RunQueryInput(table="sales", columns=["month"], aggregation="SUM(revenue)", where_clause=where_clause)
+
+    @pytest.mark.parametrize(
+        "where_clause",
+        [
+            "category = 'ноутбуки'",
+            "category <> 'аксесуари' AND channel = 'online'",
+            "region IN ('Київ', 'Львів')",
+            "region NOT IN ('Одеса')",
+            "category LIKE 'ноут%'",  # шаблон, не значення
+            "customer = 'TEST'",  # customer — не довідник
+            "row_id IN (SELECT MIN(row_id) FROM sales GROUP BY order_id)",
+        ],
+    )
+    def test_accepts_known_values(self, where_clause):
+        RunQueryInput(table="sales", columns=["month"], aggregation="SUM(revenue)", where_clause=where_clause)
+
+    def test_error_names_the_value_and_lists_allowed(self):
+        """Модель має з повідомлення зрозуміти, що саме не так і як правильно."""
+        with pytest.raises(ValidationError) as error:
+            RunQueryInput(
+                table="sales", columns=["month"], aggregation="SUM(revenue)", where_clause="category = 'Ноутбуки'"
+            )
+        message = str(error.value)
+        assert "Ноутбуки" in message
+        assert all(value in message for value in config.COLUMN_VALUES["category"])
+
+    def test_agent_gets_the_hint_not_a_crash(self):
+        response = call(
+            run_query, table="sales", columns=["month"], aggregation="SUM(revenue)", where_clause="region = 'Kyiv'"
+        )
+        assert response["status"] == "error"
+        assert "Київ" in response["error"]
+
+    def test_delete_records_is_guarded_too(self):
+        """Видалення з чужим значенням нічого б не позначило — і людина підтвердила б порожню дію."""
+        from tools import DeleteRecordsInput
+
+        with pytest.raises(ValidationError):
+            DeleteRecordsInput(table="sales", where_clause="category = 'Ноутбуки' AND unit_price > 100000")
+
+
 class TestRunQueryTool:
     """run_query: SQL з GROUP BY/ORDER BY, прев'ю замість усіх рядків, помилки — конвертом."""
 

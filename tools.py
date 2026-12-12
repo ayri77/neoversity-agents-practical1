@@ -46,6 +46,25 @@ MONTH_VS_FULL_DATE = re.compile(
     re.IGNORECASE,
 )
 
+# Колонки-довідники (region, category, channel) порівнюються лише з тими значеннями, що є в даних.
+# Порівняння тексту в SQLite точне, а COLLATE NOCASE кирилиці не знає: умова category = 'Ноутбуки'
+# не збігається ні з чим і мовчки змінює результат (прогін P&E t2 так залишив помилки в ціні
+# в «очищених» даних). Назви колонок — з config.COLUMN_VALUES, щоб шаблони не розійшлися з довідником.
+_LOOKUP_COLUMNS = "|".join(config.COLUMN_VALUES)  # "region|category|channel"
+
+# колонка <оператор> 'значення': findall дає пари (колонка, значення)
+LOOKUP_COMPARISON = re.compile(
+    rf"\b({_LOOKUP_COLUMNS})\s*(?:=|!=|<>)\s*'([^']*)'",
+    re.IGNORECASE,
+)
+
+# колонка [NOT] IN (...): findall дає пари (колонка, вміст дужок одним рядком);
+# окремі значення з вмісту дістає _lookup_values. Підзапит IN (SELECT ...) літералів не має — нічого не дасть
+IN_LIST = re.compile(
+    rf"\b({_LOOKUP_COLUMNS})\s+(?:not\s+)?in\s*\(([^)]*)\)",
+    re.IGNORECASE,
+)
+
 Z_THRESHOLD = 3.0  # |z| > 3 — викид (правило трьох сигм)
 IQR_K = 1.5  # за межами [Q1 − 1.5·IQR, Q3 + 1.5·IQR] — викид (правило Тьюкі)
 
@@ -167,13 +186,40 @@ def _check_table(v: str) -> str:
     return normalized
 
 
+def _lookup_values(v: str) -> list[tuple[str, str]]:
+    """Пари (колонка, значення) для довідників: з порівнянь і зі списків IN (...).
+
+    Назва колонки — як у тексті умови (може бути CATEGORY), тож перед пошуком у config — .lower().
+    """
+    pairs = LOOKUP_COMPARISON.findall(v)
+    for column, items in IN_LIST.findall(v):
+        # другий прохід: зі "'ноутбуки', 'Смартфони'" — окремі значення без лапок і пробілів
+        pairs += [(column, val) for val in re.findall(r"'([^']*)'", items)]
+    return pairs
+
+
 def _check_where(v: str) -> str:
-    """Шукає FORBIDDEN_WHERE; ValueError з тим, що знайшлося"""
+    """Перевіряє умову WHERE; ValueError з поясненням, що не так і як правильно.
+
+    Спільна для run_query і delete_records. Три перевірки:
+    - FORBIDDEN_WHERE — небезпечні конструкції (друга команда, коментар, зміна даних);
+    - MONTH_VS_FULL_DATE — month у парі з повною датою: SQL виконає, але загубить місяць;
+    - довідники — значення region/category/channel, якого немає в даних: SQL виконає, але нічого не знайде.
+    Дві останні ловлять запити, що працюють без помилки, але рахують не те. Текст помилки читає модель,
+    тож він каже, як виправити виклик.
+    """
     m = FORBIDDEN_WHERE.search(v)
     if m:
         raise ValueError(f"Заборонено в умові: {m.group(0)!r}")
+
     if MONTH_VS_FULL_DATE.search(v):
         raise ValueError("month має формат YYYY-MM: порівнюй з місяцем ('2025-01') або фільтруй за date ('2025-01-01')")
+
+    for column, val in _lookup_values(v):
+        if val not in config.COLUMN_VALUES[column.lower()]:
+            allowed = ", ".join(config.COLUMN_VALUES[column.lower()])
+            raise ValueError(f"У колонці {column} немає значення {val!r}. Є: {allowed}")
+
     return v
 
 
